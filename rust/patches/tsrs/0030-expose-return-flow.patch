@@ -1,0 +1,14 @@
+--- a/crates/tsrs_checker/src/flow.rs
++++ b/crates/tsrs_checker/src/flow.rs
+@@ -155,3 +155,3 @@
+     // flow.go:81
+-    pub(crate) fn get_flow_type_of_reference_ex(
++    pub fn get_flow_type_of_reference_ex(
+         &mut self,
+--- a/crates/tsrs_checker/src/checker_10.rs
++++ b/crates/tsrs_checker/src/checker_10.rs
+@@ -1571,3 +1571,3 @@
+     // checker.go:20648
+-    pub(crate) fn function_has_implicit_return(&mut self, fn_: P<Node>) -> bool {
++    pub fn function_has_implicit_return(&mut self, fn_: P<Node>) -> bool {
+         let end_flow_node = fn_.body_data().unwrap().end_flow_node();

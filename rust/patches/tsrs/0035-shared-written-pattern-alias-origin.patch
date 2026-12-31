@@ -1,0 +1,118 @@
+--- a/crates/tsrs_checker/src/checker.rs
++++ b/crates/tsrs_checker/src/checker.rs
+@@ -1716,6 +1716,8 @@
+     /// Compiler-supplied proof of a stable initialized private field declaration, shared by the
+     /// checker and the compiler's pattern consumer.
+     pub stable_field_proof: Option<fn(&mut Checker, P<tsrs_ast::Node>) -> bool>,
++    /// Compiler-supplied stable alias origin shared with pattern lowering.
++    pub written_pattern_alias_origin: Option<fn(&mut Checker, P<tsrs_ast::Node>) -> Option<P<tsrs_ast::Node>>>,
+     /// Compiler-supplied effective result/declaration carrier proof for an annotated match array
+     /// variable, shared by the checker and the compiler's lowering consumer.
+     pub match_result_declaration_carrier:
+@@ -2166,6 +2168,7 @@
+         // The option that makes an element read `undefined` makes the value of a `yield` so too.
+         absent_sent_value: compiler_options.no_unchecked_indexed_access == Tristate::True,
+         stable_field_proof: None,
++        written_pattern_alias_origin: None,
+         match_result_declaration_carrier: None,
+         in_match_result_carrier_proof: false,
+     });
+@@ -2780,6 +2783,7 @@
+         absent_number_index: base.absent_number_index,
+         absent_sent_value: base.absent_sent_value,
+         stable_field_proof: base.stable_field_proof,
++        written_pattern_alias_origin: base.written_pattern_alias_origin,
+         match_result_declaration_carrier: base.match_result_declaration_carrier,
+         in_match_result_carrier_proof: false,
+         });
+--- a/crates/tsrs_checker/src/checker_04.rs
++++ b/crates/tsrs_checker/src/checker_04.rs
+@@ -3537,5 +3537,15 @@
+         if !constant {
+             return None;
+         }
+-        Some(self.constructed_from(skip_parentheses(declaration.initializer()?)))
++        let initializer = skip_parentheses(declaration.initializer()?);
++        // A copied binding needs the complete stable source origin, not just
++        // its immediate initializer. The compiler's pattern consumer owns
++        // that proof, including initialization and receiver identity.
++        if matches!(initializer.kind(), Kind::Identifier | Kind::PropertyAccessExpression)
++            && let Some(origin) = self.written_pattern_alias_origin
++        {
++            let terminal = origin(self, expression)?;
++            return Some(self.constructed_from(terminal));
++        }
++        Some(self.constructed_from(initializer))
+     }
+--- a/crates/tsrs_compiler/src/program.rs
++++ b/crates/tsrs_compiler/src/program.rs
+@@ -111,6 +111,8 @@
+     pub size_load_pool: bool,
+     /// Compiler-supplied proof of a stable initialized private field declaration.
+     pub stable_field_proof: Option<fn(&mut tsrs_checker::Checker, P<tsrs_ast::Node>) -> bool>,
++    /// The compiler complete stable alias origin proof.
++    pub written_pattern_alias_origin: Option<fn(&mut tsrs_checker::Checker, P<tsrs_ast::Node>) -> Option<P<tsrs_ast::Node>>>,
+     /// Compiler-supplied effective result/declaration carrier proof for match arrays.
+     pub match_result_declaration_carrier:
+         Option<fn(&mut tsrs_checker::Checker, P<tsrs_ast::Node>, P<tsrs_checker::Type>) -> Option<P<tsrs_checker::Type>>>,
+@@ -141,6 +143,7 @@
+             work_stealing: true,
+             size_load_pool: false,
+             stable_field_proof: None,
++            written_pattern_alias_origin: None,
+             match_result_declaration_carrier: None,
+         }
+     }
+@@ -175,6 +178,7 @@
+             work_stealing: true,
+             size_load_pool: config.size_load_pool,
+             stable_field_proof: config.stable_field_proof,
++            written_pattern_alias_origin: config.written_pattern_alias_origin,
+             match_result_declaration_carrier: config.match_result_declaration_carrier,
+         }
+     }
+@@ -191,6 +195,7 @@
+             borrow_import_names: self.borrow_import_names && self.regions.is_none(),
+             size_load_pool: self.size_load_pool,
+             stable_field_proof: self.stable_field_proof,
++            written_pattern_alias_origin: self.written_pattern_alias_origin,
+             match_result_declaration_carrier: self.match_result_declaration_carrier,
+         }
+     }
+@@ -208,6 +213,7 @@
+     pub(crate) size_load_pool: bool,
+     pub(crate) borrow_import_names: bool,
+     pub(crate) stable_field_proof: Option<fn(&mut tsrs_checker::Checker, P<tsrs_ast::Node>) -> bool>,
++    pub(crate) written_pattern_alias_origin: Option<fn(&mut tsrs_checker::Checker, P<tsrs_ast::Node>) -> Option<P<tsrs_ast::Node>>>,
+     pub(crate) match_result_declaration_carrier:
+         Option<fn(&mut tsrs_checker::Checker, P<tsrs_ast::Node>, P<tsrs_checker::Type>) -> Option<P<tsrs_checker::Type>>>,
+ }
+@@ -337,4 +343,8 @@
+ impl Program {
+     pub fn stable_field_proof(&self) -> Option<fn(&mut tsrs_checker::Checker, P<tsrs_ast::Node>) -> bool> {
+         self.opts.stable_field_proof
++    }
++
++    pub fn written_pattern_alias_origin(&self) -> Option<fn(&mut tsrs_checker::Checker, P<tsrs_ast::Node>) -> Option<P<tsrs_ast::Node>>> {
++        self.opts.written_pattern_alias_origin
+     }
+--- a/crates/tsrs_compiler/src/checkerpool.rs
++++ b/crates/tsrs_compiler/src/checkerpool.rs
+@@ -13,6 +13,7 @@
+ fn new_checker(program: &'static Program) -> Box<Checker> {
+     let mut checker = tsrs_checker::new_checker(program);
+     checker.stable_field_proof = program.opts.stable_field_proof;
++    checker.written_pattern_alias_origin = program.opts.written_pattern_alias_origin;
+     checker.match_result_declaration_carrier = program.opts.match_result_declaration_carrier;
+     checker
+ }
+--- a/crates/tsrs_compiler/src/sharedgraph.rs
++++ b/crates/tsrs_compiler/src/sharedgraph.rs
+@@ -143,6 +143,7 @@
+             let scope = region.enter();
+             let mut c = tsrs_checker::new_checker(program);
+             c.stable_field_proof = program.opts.stable_field_proof;
++            c.written_pattern_alias_origin = program.opts.written_pattern_alias_origin;
+             c.match_result_declaration_carrier = program.opts.match_result_declaration_carrier;
+             c.seed_mode = true;
+             tsrs_core::sharedgraph::enter_overlay(&c.overlay);

@@ -1,0 +1,22 @@
+diff --git a/crates/tsrs_checker/src/checker_13.rs b/crates/tsrs_checker/src/checker_13.rs
+--- a/crates/tsrs_checker/src/checker_13.rs
++++ b/crates/tsrs_checker/src/checker_13.rs
+@@ -3011,8 +3011,18 @@
+         }
+         // In noUncheckedIndexedAccess mode, indexed access operations that occur in an expression in a read position and resolve to
+         // an index signature have 'undefined' included in their type.
++        // A declared retry must not omit the absent value of an ordinary array index.
++        // Its actual value source was selected by the caller; native index signatures
++        // and references outside that frontier retain the ordinary stage setting.
++        let declared_array_read = access_node.is_some_and(|node| {
++            self.declared_references.contains(&node)
++                && !access_flags.intersects(AccessFlags::Writing)
++        }) && every_type(self, object_type, |c, arm| {
++            c.is_array_type(arm) || is_tuple_type(arm)
++        });
+         if access_flags.intersects(AccessFlags::ExpressionPosition)
+             && (self.compiler_options.no_unchecked_indexed_access == Tristate::True
++                || declared_array_read
+                 || self.absent_number_index && self.is_number_index_signature_only_type(object_type))
+         {
+             access_flags |= AccessFlags::IncludeUndefined;

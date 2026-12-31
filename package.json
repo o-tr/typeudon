@@ -1,0 +1,93 @@
+{
+  "name": "@ootr/typeudon",
+  "version": "0.1.0",
+  "private": false,
+  "license": "MPL-2.0",
+  "description": "TypeScript to Udon Assembly transpiler and UdonSharp stubs",
+  "type": "module",
+  "bin": {
+    "typeudon": "./dist/cli/index.js"
+  },
+  "author": "ootr",
+  "homepage": "https://github.com/o-tr/typeudon#readme",
+  "bugs": {
+    "url": "https://github.com/o-tr/typeudon/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/o-tr/typeudon.git"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./stubs": {
+      "types": "./dist/stubs/index.d.ts",
+      "import": "./dist/stubs/index.js"
+    },
+    "./stubs/UnityBackend": null,
+    "./stubs/ColorNamedValues": null,
+    "./stubs/RuntimeTarget": null,
+    "./stubs/NativeCollectionIndex": null,
+    "./stubs/NativeArrayRegistry": null,
+    "./stubs/ListValueCopy": null,
+    "./stubs/ValueStructCopier": null,
+    "./stubs/NativeReferenceArray": null,
+    "./stubs/NativeTypedArray": null,
+    "./stubs/BigintBinary32": null,
+    "./stubs/*": {
+      "types": "./dist/stubs/*.d.ts",
+      "import": "./dist/stubs/*.js"
+    },
+    "./compiler": {
+      "types": "./dist/transpiler/compiler.d.ts",
+      "import": "./dist/transpiler/compiler.js"
+    }
+  },
+  "files": [
+    "dist",
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE",
+    "third_party/licenses",
+    "src/stubs"
+  ],
+  "scripts": {
+    "build": "tsup && node scripts/copy-stub-factory-types.mjs",
+    "build:rust-tools": "node scripts/build-rust-tools.mjs",
+    "build:package": "pnpm build && pnpm build:rust-tools",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "format": "biome format",
+    "format:fix": "biome format --write",
+    "lint": "biome check",
+    "lint:fix": "biome check --write --unsafe"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "optionalDependencies": {
+    "@ootr/typeudon-darwin-arm64": "0.1.0",
+    "@ootr/typeudon-darwin-x64": "0.1.0",
+    "@ootr/typeudon-linux-arm64": "0.1.0",
+    "@ootr/typeudon-linux-x64": "0.1.0",
+    "@ootr/typeudon-win32-arm64": "0.1.0",
+    "@ootr/typeudon-win32-x64": "0.1.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.3.14",
+    "@types/node": "^24.10.9",
+    "tsup": "^8.5.1",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12",
+    "yaml": "^2.9.1"
+  },
+  "packageManager": "pnpm@10.15.1",
+  "publishConfig": {
+    "access": "public"
+  }
+}

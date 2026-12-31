@@ -1,0 +1,31 @@
+diff --git a/crates/tsrs_checker/src/checker_15.rs b/crates/tsrs_checker/src/checker_15.rs
+index 2b9b0f60..9c9719a5 100644
+--- a/crates/tsrs_checker/src/checker_15.rs
++++ b/crates/tsrs_checker/src/checker_15.rs
+@@ -1424,6 +1424,26 @@ impl Checker {
+         self.contextual_infos.pop();
+     }
+ 
++    /// The type of `node` checked as if nothing gave it a contextual type. Why not
++    /// `get_type_at_location`: an argument asks its call for the contextual type, which resolves
++    /// the signature of the call, and a checker keeps that first answer.
++    pub fn get_type_of_expression_without_context(&mut self, node: P<Node>) -> P<Type> {
++        let mut pushed = 0;
++        let mut at = Some(node);
++        while let Some(current) = at {
++            self.push_contextual_type(current, None, false /*isCache*/);
++            pushed += 1;
++            at = current
++                .parent()
++                .filter(|parent| parent.kind() == Kind::ParenthesizedExpression);
++        }
++        let t = self.get_type_at_location(node);
++        for _ in 0..pushed {
++            self.pop_contextual_type();
++        }
++        t
++    }
++
+     // checker.go:31375
+     pub(crate) fn find_contextual_node(
+         &self,

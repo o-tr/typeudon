@@ -1,0 +1,3 @@
+import {Convert} from '@ootr/typeudon/stubs/SystemTypes'; import type {UdonFloat,UdonDouble,UdonInt} from '@ootr/typeudon/stubs/UdonTypes'; @UdonBehaviour() class ConvertNumeric extends TypeUdonBehaviour { Start() { const Convert = {ToInt32(n: number){return n;}}; Convert.ToInt32(2); } }
+import { UdonBehaviour } from "@ootr/typeudon/stubs/UdonDecorators";
+import { TypeUdonBehaviour } from "@ootr/typeudon/stubs/TypeUdonBehaviour";

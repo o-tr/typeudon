@@ -1,0 +1,17 @@
+[package]
+name = "typeudon-externs"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+rust-version = "1.100"
+
+[dependencies]
+typeudon-hir = { path = "../hir" }
+rustc-hash = { workspace = true }
+typeudon-fold-vm = { workspace = true }
+typeudon-fold-dotnet-externs = { workspace = true }
+typeudon-fold-externs = { path = "../fold-externs" }
+
+[lints]
+workspace = true

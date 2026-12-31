@@ -1,0 +1,83 @@
+diff --git a/crates/tsrs_ast/src/flow.rs b/crates/tsrs_ast/src/flow.rs
+--- a/crates/tsrs_ast/src/flow.rs
++++ b/crates/tsrs_ast/src/flow.rs
+@@ -172,6 +172,7 @@
+     Write(P<Node>),
+     Call(P<Node>),
+     Guard(P<Node>, EvaluationTarget),
++    Iterate(P<Node>, EvaluationTarget),
+     Label(EvaluationTarget),
+     Jump(P<Node>, EvaluationTarget),
+     Stop(P<Node>),
+diff --git a/crates/tsrs_binder/src/binder.rs b/crates/tsrs_binder/src/binder.rs
+--- a/crates/tsrs_binder/src/binder.rs
++++ b/crates/tsrs_binder/src/binder.rs
+@@ -2620,7 +2620,8 @@
+             | Kind::IfStatement | Kind::ForStatement | Kind::WhileStatement
+             | Kind::BreakStatement | Kind::ContinueStatement | Kind::LabeledStatement
+             | Kind::ReturnStatement | Kind::ThrowStatement | Kind::CallExpression
+-            | Kind::TupleType | Kind::ArrayType | Kind::TypeReference
++            | Kind::TupleType | Kind::ArrayType | Kind::TypeReference | Kind::UnionType
++            | Kind::ForOfStatement
+         )) {
+             self.record(Event::Opaque(node));
+         }
+@@ -3045,19 +3046,33 @@
+         Self::add_antecedent(Some(pre_loop_label), self.current_flow());
+         self.current_flow = Some(pre_loop_label);
+         if node.kind() == Kind::ForOfStatement {
++            if stmt.await_modifier().is_some() {
++                self.record(Event::Opaque(node));
++            }
+             self.bind(stmt.await_modifier());
++            // GetIterator runs once. Each next can call user code, including on exhaustion.
++            self.record(Event::Call(node));
++            self.record(Event::Label(Target::Head(node)));
++            self.record(Event::Iterate(node, Target::Exit(node)));
+         }
+         Self::add_antecedent(Some(post_loop_label), self.current_flow());
+         self.bind(stmt.initializer());
+         if stmt.initializer().kind() != Kind::VariableDeclarationList {
+             self.bind_assignment_target_flow(stmt.initializer());
+-        }
++            self.record(Event::Write(node));
++        }
++        let mark = self.destinations.len();
++        self.destinations.push((post_loop_label, Target::Exit(node)));
++        self.destinations.push((pre_loop_label, Target::Head(node)));
+         self.bind_iterative_statement(
+             stmt.statement(),
+             Some(post_loop_label),
+             Some(pre_loop_label),
+         );
+         Self::add_antecedent(Some(pre_loop_label), self.current_flow());
++        self.destinations.truncate(mark);
++        self.record(Event::Jump(node, Target::Head(node)));
++        self.record(Event::Label(Target::Exit(node)));
+         self.current_flow = Some(self.finish_local_flow_label(post_loop_label));
+     }
+
+@@ -3141,8 +3156,21 @@
+     }
+
+     fn bind_break_or_continue_flow(&mut self, node: P<Node>, flow_label: Option<P<FlowNode>>) {
+-        let target = self.destinations.iter().rev().find(|(id, _)| Some(*id) == flow_label);
+-        self.record(target.map_or(Event::Opaque(node), |&(_, dest)| Event::Jump(node, dest)));
++        let mut completion = Event::Opaque(node);
++        for i in (0..self.destinations.len()).rev() {
++            let (id, dest) = self.destinations[i];
++            if Some(id) == flow_label {
++                completion = Event::Jump(node, dest);
++                break;
++            }
++            // IteratorClose also runs for a labelled jump across an inner loop.
++            if let Target::Head(owner) = dest {
++                if owner.kind() == Kind::ForOfStatement {
++                    self.record(Event::Call(owner));
++                }
++            }
++        }
++        self.record(completion);
+         if flow_label.is_some() {
+             Self::add_antecedent(flow_label, self.current_flow());
+             self.current_flow = Some(self.unreachable_flow);

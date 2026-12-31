@@ -1,0 +1,191 @@
+diff --git a/crates/tsrs_checker/src/checker_04.rs b/crates/tsrs_checker/src/checker_04.rs
+index e01bd26..b8ee86a 100644
+--- a/crates/tsrs_checker/src/checker_04.rs
++++ b/crates/tsrs_checker/src/checker_04.rs
+@@ -3424,6 +3424,80 @@ impl Checker {
+         Some(self.with_string_captures(return_type))
+     }
+ 
++    /// The contextual signature of the function written as the replacement of a library
++    /// `replace` / `replaceAll` whose first argument is a written pattern: the library types what
++    /// follows the match as `any`, and the pattern says which values those are.
++    pub(crate) fn pattern_replacer_signature(&mut self, node: P<Node>) -> Option<P<Signature>> {
++        if !matches!(node.kind(), Kind::ArrowFunction | Kind::FunctionExpression) {
++            return None;
++        }
++        let mut argument = node;
++        while argument.parent()?.kind() == Kind::ParenthesizedExpression {
++            argument = argument.parent()?;
++        }
++        let call = argument.parent()?;
++        if !is_call_expression(call) || call.arguments().get(1) != Some(&argument) {
++            return None;
++        }
++        let callee = call.expression()?;
++        if !is_property_access_expression(callee) {
++            return None;
++        }
++        let method = callee.name()?.text();
++        if !matches!(&*method, "replace" | "replaceAll") {
++            return None;
++        }
++        let receiver = self.check_expression(callee.expression()?);
++        let receiver = self.get_non_nullable_type(receiver);
++        let receiver = self.get_apparent_type(receiver);
++        let member = self.get_property_of_type(receiver, &method)?;
++        // Every declaration: a union receiver can have a `replace` of the program's own too.
++        let of_library = member.declarations().iter().all(|&declaration| {
++            declaration.parent().is_some_and(|owner| {
++                is_interface_declaration(owner)
++                    && owner.name().is_some_and(|name| &*name.text() == "String")
++            }) && get_source_file_of_node(declaration).is_some_and(|file| {
++                self.program.is_source_file_default_library(&file.path())
++            })
++        });
++        if !of_library {
++            return None;
++        }
++        let (pattern, constructed) = self.written_pattern(*call.arguments().first()?)?;
++        let absent = match pattern.kind() {
++            Kind::RegularExpressionLiteral => {
++                let text = pattern.text();
++                absent_captures(text.get(1..)?.rsplit_once('/')?.0)?
++            }
++            // A text that is not given to `RegExp` is searched for as it is.
++            Kind::StringLiteral | Kind::NoSubstitutionTemplateLiteral if constructed => {
++                absent_captures(&pattern.text())?
++            }
++            _ => return None,
++        };
++        let string = self.string_type;
++        let optional = self.get_union_type(&[string, self.undefined_type]);
++        let mut parameters = vec![self.new_parameter("match", string)];
++        for may_be_absent in absent {
++            let ty = if may_be_absent { optional } else { string };
++            parameters.push(self.new_parameter("capture", ty));
++        }
++        let number = self.number_type;
++        parameters.push(self.new_parameter("offset", number));
++        parameters.push(self.new_parameter("string", string));
++        let count = parameters.len();
++        Some(self.new_signature(
++            SignatureFlags::default(),
++            None,
++            &[],
++            None,
++            &parameters,
++            Some(string),
++            None,
++            count,
++        ))
++    }
++
+     /// The pattern that `expression` writes, or that the unannotated `const` or private
+     /// `readonly` field it names was given: a literal, or the text given to the library `RegExp`
+     /// constructor, for which the flag is set.
+@@ -3889,20 +3963,26 @@ fn is_pattern_method_call(node: P<Node>) -> bool {
+     })
+ }
+ 
+-/// Whether every capturing group of `pattern` takes part in every match: none sits in a branch of
+-/// an alternation, in a negated lookaround, or under a quantifier that allows no iteration. Errs
+-/// towards `false`.
++/// Whether every capturing group of `pattern` takes part in every match. Errs towards `false`.
+ fn captures_always(pattern: &str) -> bool {
+-    /// What an open group holds: a capturing group inside it, an alternation, a negation.
++    absent_captures(pattern).is_some_and(|absent| !absent.contains(&true))
++}
++
++/// For each capturing group of `pattern`, in the order the groups open, whether a match can leave
++/// it out: it sits in a branch of an alternation, in a negated lookaround, or under a quantifier
++/// that allows no iteration. `None` where the parentheses do not pair.
++fn absent_captures(pattern: &str) -> Option<Vec<bool>> {
++    /// An open group: the captures from `first` on were opened inside it, its own included.
+     #[derive(Default)]
+     struct Group {
++        first: usize,
+         capturing: bool,
+         negated: bool,
+-        holds: bool,
+         branches: bool,
+     }
+     let mut chars = pattern.chars();
+     let mut in_class = false;
++    let mut absent = Vec::new();
+     // The whole pattern first, which no parenthesis closes.
+     let mut open = vec![Group::default()];
+     while let Some(c) = chars.next() {
+@@ -3920,7 +4000,10 @@ fn captures_always(pattern: &str) -> bool {
+             }
+             '(' => {
+                 let mut ahead = chars.clone();
+-                let mut group = Group::default();
++                let mut group = Group {
++                    first: absent.len(),
++                    ..Group::default()
++                };
+                 if ahead.next() == Some('?') {
+                     match ahead.next() {
+                         Some('!') => group.negated = true,
+@@ -3934,31 +4017,35 @@ fn captures_always(pattern: &str) -> bool {
+                 } else {
+                     group.capturing = true;
+                 }
++                if group.capturing {
++                    absent.push(false);
++                }
+                 open.push(group);
+             }
+             ')' => {
+-                let Some(group) = open.pop() else {
+-                    return false;
+-                };
+-                if group.holds && (group.branches || group.negated) {
+-                    return false;
++                let group = open.pop()?;
++                let inside = group.first + usize::from(group.capturing);
++                if group.branches || group.negated {
++                    absent.get_mut(inside..)?.fill(true);
+                 }
+-                let holds = group.holds || group.capturing;
+                 let mut ahead = chars.clone();
+                 let optional = match ahead.next() {
+                     Some('?' | '*') => true,
+                     Some('{') => ahead.next() == Some('0'),
+                     _ => false,
+                 };
+-                if holds && optional {
+-                    return false;
+-                }
+-                if let Some(outer) = open.last_mut() {
+-                    outer.holds |= holds;
++                if optional {
++                    absent.get_mut(group.first..)?.fill(true);
+                 }
+             }
+             _ => {}
+         }
+     }
+-    matches!(open.as_slice(), [all] if !(all.holds && all.branches))
++    let [all] = open.as_slice() else {
++        return None;
++    };
++    if all.branches {
++        absent.fill(true);
++    }
++    Some(absent)
+ }
+diff --git a/crates/tsrs_checker/src/checker_05.rs b/crates/tsrs_checker/src/checker_05.rs
+index e69115d..49b10ef 100644
+--- a/crates/tsrs_checker/src/checker_05.rs
++++ b/crates/tsrs_checker/src/checker_05.rs
+@@ -2976,6 +2976,9 @@ impl Checker {
+     // union type of return types from these signatures
+     // checker.go:10461
+     pub(crate) fn get_contextual_signature(&mut self, node: P<Node>) -> Option<P<Signature>> {
++        if let Some(signature) = self.pattern_replacer_signature(node) {
++            return Some(signature);
++        }
+         let t = self.get_apparent_type_of_contextual_type(node, ContextFlags::Signature)?;
+         if !t.flags().intersects(TypeFlags::Union) {
+             return self.get_contextual_call_signature(t, node);

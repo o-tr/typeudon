@@ -1,0 +1,184 @@
+typeudon
+
+License scope. TypeUdon's own Rust compiler code in rust/ is licensed under
+GPL-3.0-or-later (rust/LICENSE), with the additional permissions in
+rust/LICENSE-EXCEPTION. The root Node.js CLI and wrapper, TypeScript stubs and
+Unity importer remain MPL-2.0 (LICENSE and unity/LICENSE). Other project
+files remain MPL-2.0 unless explicitly indicated otherwise. Third-party
+works retain their own licenses as identified below.
+
+Output exception. The permission in rust/LICENSE-EXCEPTION applies to
+compiled programs (.tasm, Udon Assembly, serialized Udon programs and worlds)
+and code/data generated or inserted from TypeUdon's own sources. To the extent
+that such portions are supplied from MPL-2.0 TypeUdon-owned helpers, sections
+3.1 to 3.4 of the MPL-2.0 likewise do not apply to those portions of compiled
+output. Users may use, copy, modify, combine and distribute the output under
+terms of their choice without a source offer, notice or attribution for
+TypeUdon-owned generated portions. The permission does not extend to the
+compiler, importer, stubs or templates distributed as themselves; it does
+not change the license of the user's source or any third-party material.
+
+Separate MPL output permission. This permission covers the files that the Unity importer generates into a user's project from its own sources: the
+stub classes, the program assets, the assembly definition, the `.UdonSharp.asset` and the `package.json` of the generated stub package
+(`Packages/jp.ootr.tasm.generated`), and the `.meta` files of all of these, that is, every file the importer writes
+into that package except the `NOTICE.txt` that carries UdonSharp's MIT text, and except that where a generated file's layout is adapted from the MIT-licensed UdonSharp code credited in
+`unity/NOTICE`, that adapted layout is under the MIT licence of that code, whose text is kept in `unity/NOTICE` (the importer writes that text into the generated package as `NOTICE.txt`, which stays under the MIT licence; whoever distributes those files, as part of a project or alone, keeps that MIT notice with them), and is not affected. These files are
+produced from the user's program and from templates of the importer, and they are meant to be committed with the user's
+project, so the holder of the project may use, copy, modify and distribute them under terms of their choice, and Sections
+3.1 to 3.4 of the Mozilla Public License 2.0 do not apply to them. The importer's own source files, the templates
+themselves when distributed as themselves, and the package that contains them keep the Mozilla Public License 2.0.
+
+The build and the development-only checks use Microsoft TypeScript from npm
+(Copyright (c) Microsoft Corporation, Apache-2.0).
+
+VRChat and Udon are names and trademarks of VRChat Inc., Unity is a name and trademark of Unity Technologies, and UdonSharp is the name of a project by its own authors. TypeUdon is not affiliated with, endorsed by or sponsored by them, uses the names only to describe the platforms it targets, and distributes no part of the VRChat SDK or of Unity.
+
+UdonSharp (https://github.com/vrchat-community/UdonSharp, MIT, Copyright (c) 2020-2021 Merlin and UdonSharp Contributors,
+Copyright (c) 2022-Present VRChat Inc.; text retained in third_party/licenses/udonsharp-LICENSE.txt) is read as a specification
+of its Udon Assembly layout and run as a black box; it is not shipped in the npm packages.
+
+Reference reading. The project may read MIT-licensed sources as specifications without copying them. Unity's Mono fork (https://github.com/Unity-Technologies/mono, MIT; licence text retained in third_party/licenses/mono-LICENSE.txt) was read for the contracts of System.Convert, System.Math, System.Guid, System.TimeSpan and the generic collections. UdonSharp (https://github.com/vrchat-community/UdonSharp at revision aecbdbb7fc52c6f53fec2f4d314f0c11ffddb40c, MIT, the public repository and not the copy bundled with the VRChat Worlds SDK) was read for the per-mode rules on synced fields and export names, for the event label and argument heap-symbol naming rule (rust/crates/hir/src/events.rs), for the extern signature naming rule that src/stubs applies (`__<member>__<parameter types>__<return type>`, types joined by `_`) and for the `__<n>_<name>`, `__param` and `__ret` symbol naming that unity/Editor/TASM/TASMStubGenerator.cs reads, for the Udon type-name spelling the TASM importer resolves, and for the SDK member names the TASM importer uses that have a source in that revision (other SDK members were checked by black-box compilation through public APIs, and serialized field names it reads that have no source there were observed through Unity's public SerializedObject API). Small parts of the TASM importer are adapted from UdonSharp: the sized heap factory in unity/Editor/TASM/UdonProgramAssembler.cs and, in unity/Editor/TASM/TASMStubWriter.cs, the layout of the generated `.UdonSharp.asset`, of the program assets and of the generated `.meta` files; the MIT text and the revision are kept in unity/NOTICE. Apart from those, no source of these works is copied into the shipped packages.
+
+Every upstream work that the shipped code uses or adapts is credited below,
+with its license text retained under third_party/licenses, rust/third_party/licenses or
+the crate's own directory under rust/crates. The platform packages
+(@ootr/typeudon-<os>-<arch>) ship this NOTICE and the license texts of the compiler's own
+dependencies, listed in rust/third_party/licenses/dependencies.txt; the root
+package ships this NOTICE and third_party/licenses only.
+
+The Rust compiler in rust/ depends on tsrs and Oxc:
+
+  https://github.com/oxc-project/tsrs
+  https://github.com/oxc-project/oxc
+
+tsrs revision 447fba5f277598aadd4dec874fd9c0420e455b00 is Apache-2.0
+licensed, Copyright 2026 Max Schwenk and the tsrs contributors, and is a
+TypeScript derivative, Copyright (c) Microsoft Corporation. Its retained
+license and notices are in rust/third_party/licenses/tsrs-LICENSE.txt and
+rust/third_party/licenses/tsrs-NOTICE.txt. The compiler builds it with modifications: the patches in
+rust/patches/tsrs of the TypeUdon source repository (https://github.com/o-tr/typeudon). The list of changes, one entry
+per patch, is rust/patches/tsrs/README.md there.
+
+The TypeScript library declaration data embedded in the compiler binary
+contains documentation derived from MDN Web Docs (Mozilla Contributors).
+MDN permits reuse of its prose under CC BY-SA 2.5 or any later version,
+unless otherwise indicated; for the MDN-derived prose we select CC BY-SA
+4.0 (https://creativecommons.org/licenses/by-sa/4.0/). The license text is
+retained in rust/third_party/licenses/CC-BY-SA-4.0.txt. The page titles,
+source URLs and collective attribution are in
+rust/third_party/licenses/mdn-attribution.txt. Microsoft upstream extracts
+and formats MDN summaries into declaration comments; TypeUdon embeds the
+declarations as received without changing them. The declaration files and
+third-party documentation retain their upstream licenses; they are not
+relicensed as GPL by TypeUdon. See the limited embedded declaration data
+permission in rust/LICENSE-EXCEPTION. The TypeScript and tsrs notices above
+remain applicable. MDN licensing guide:
+https://developer.mozilla.org/en-US/docs/MDN/Writing_guidelines/Attrib_copyright_license.
+
+
+Oxc 0.155.0 (revision 73e6b564737a29ecebf428d276421dcc492836df) is
+MIT licensed. Its copyright and license text are retained verbatim in
+rust/third_party/licenses/oxc-LICENSE.txt.
+
+Oxc's own sources, which are linked into the compiler binary, say that parts of them are adapted from other projects: the
+minified number printing of oxc_ecmascript from Terser (BSD-2-Clause, Copyright 2012-2018 Mihai Bazon, revision c5315c3f),
+the source map and constant-evaluation helpers from esbuild (MIT, Copyright (c) 2020 Evan Wallace) and the list of known
+globals from Rolldown (MIT, Copyright (c) 2024-present VoidZero Inc. & Contributors), which mirrors Rollup's (MIT, Copyright
+(c) 2017 Rollup contributors). The four license texts are retained in third_party/licenses/terser-LICENSE.txt,
+esbuild-LICENSE.txt, rolldown-LICENSE.txt and rollup-LICENSE.txt (core license only) and ship in the platform packages. This notice
+reproduces the BSD-2-Clause condition that binary redistributions carry Terser's copyright notice, conditions and
+disclaimer; the text is in the file named above. Oxc's other notes of adaptation name Babel (the transformer and traverse crates; MIT, Copyright (c) 2014-present Sebastian
+McKenzie and other contributors), Boa (the ToInt32 conversion; Unlicense OR MIT, Copyright (c) 2019 Jason Williams, the MIT
+text is retained), Closure Compiler (the side-effect analysis; Apache-2.0) and rust_urlencoding (MIT, Copyright (c) 2016
+Bertram Truong and 2021 Kornel Lesiński), with their texts in third_party/licenses/babel-LICENSE.txt, boa-LICENSE-MIT.txt,
+closure-compiler-LICENSE.txt and rust_urlencoding-LICENSE.txt, shipped in the platform packages. Oxc's adaptations from
+TypeScript are covered by the tsrs notice above.
+
+Oxc's JavaScript number formatter uses dragonbox_ecma 0.1.12:
+  https://github.com/magic-akari/dragonbox
+It is dual-licensed under Apache-2.0 WITH LLVM-exception OR BSL-1.0.
+Both license texts are retained verbatim in rust/third_party/licenses/
+dragonbox_ecma-LICENSE-Apache2-LLVM.txt and
+dragonbox_ecma-LICENSE-Boost.txt.
+
+dragonbox_ecma's to_chars_ecma.rs is a port of V8's DoubleToStringView (V8 revision
+61ddd471ece346840bbebbb308dceb4b4ce31b28, tag 13.8.258), including its digit lookup tables. V8 is
+BSD-3-Clause, Copyright 2014, the V8 project authors; the 3-clause BSD license text for the V8 project's own
+code is retained in third_party/licenses/v8-LICENSE.txt and ships in the platform packages. oxc_estree's 8-byte
+escape scan is likewise adapted from V8's json-stringifier.cc, so the same notice covers it.
+
+Two more linked crates are ports whose upstream copyright is not their crate's own. zmij 1.0.23, which Oxc's
+number formatting links, is a line-by-line port of vitaut/zmij (revision
+b32688a1849d1b8f092c1740c61a6b05ea4679ae; MIT, Copyright (c) 2025 Victor Zverovich); the text is retained in
+third_party/licenses/zmij-upstream-LICENSE.txt. oxc_allocator is in part based on jsparagus (revision
+24004745a8ed4939fc0dc7332bfd1268ac52285f; MIT, Copyright (c) 2020 Mozilla Foundation), whose text is retained in
+third_party/licenses/jsparagus-LICENSE.txt; its allocator derives from bumpalo (MIT OR Apache-2.0), whose texts are in
+rust/third_party/licenses/dependencies.txt. Both files ship in the platform packages.
+
+rust/crates/fold-core/ holds the value model of the compile-time fold engine (GPL-3.0-or-later, retained as
+rust/crates/fold-core/LICENSE): the
+Value, UStr, array, heap and budget code.
+
+rust/crates/fold-vm/ holds the machine, managed-heap execution, UASM loader, extern registry, extern bridge and UASM
+execution layer of the fold engine (GPL-3.0-or-later, retained as rust/crates/fold-vm/LICENSE). Its loader follows the
+directive layout of the MIT-licensed UdonSharp source named in its comments, and rust/crates/fold-core/src/code.rs the instruction widths of that source (the end address 0xFFFFFFFC is the end jump of the public VRChat "Udon VM and Assembly" page) (see the reference-reading paragraph above).
+Its fold evaluator holds the fuel budget, barriers and declared-heap evaluation.
+
+rust/crates/fold-dotnet-externs/ holds the integer, Boolean, comparison, String and Convert extern handlers of the
+fold engine (GPL-3.0-or-later, retained as rust/crates/fold-dotnet-externs/LICENSE).
+
+rust/crates/fold-externs/ holds the foldable rows of the Mathf, Vector, Quaternion, Color and Bounds externs, written from
+textbook mathematics and the public Unity documentation (GPL-3.0-or-later, retained as
+rust/crates/fold-externs/LICENSE).
+
+Source distribution. The source of the MPL-2.0 files and the GPL compiler
+is the public release tag corresponding to the npm package version:
+https://github.com/o-tr/typeudon/tags. The platform packages include
+SOURCE.txt with the exact tag and directions for obtaining Corresponding
+Source, including the fixed dependencies and build scripts. The GPL
+license is in rust/LICENSE and additional permissions in
+rust/LICENSE-EXCEPTION; the MPL license is in the root LICENSE of the
+source repository. The historical MPL text in
+third_party/licenses/fold-crates-MPL-2.0-LICENSE.txt is retained for
+provenance of earlier releases; it does not designate the current fold
+crates as MPL-2.0. Earlier MPL releases remain under their original terms.
+
+
+The LZ4 decoder examples in rust/examples/lz4-native (TypeScript with two UdonSharp C# files) and rust/examples/lz4 (TypeScript only; it was written first from the LZ4 format documents and lz4-native was derived from it, but its author had read UdonLZ4 and lz4js that day, so its independence from them is not established and it is credited the same way) adapt UdonLZ4 (https://github.com/o-tr/jp.ootr.udonlz4) at
+2127e192fae3d32459093b24314c7f4d9260b3c5; its BSD-2-Clause license is
+retained in rust/examples/lz4-native/LICENSE.udonlz4. UdonLZ4's block decoder is derived from
+lz4js (https://github.com/Benzinga/lz4js, revision 73728a9c3c6a417ab9ce622fa112dc1cf04b00fd,
+ISC, John Chadwick), which the example follows, so that file retains the ISC text as well. A program compiled from either example contains code derived from UdonLZ4 and lz4js, so its distributor has to reproduce the BSD-2-Clause and ISC notices of that file (rust/examples/lz4-native/LICENSE.udonlz4) with it; the "Output exception" above covers only TypeUdon's own helper code.
+
+The license texts of every other crate linked into the Rust compiler, and the notices of the Rust standard library it
+is linked with, are collected in
+rust/third_party/licenses/dependencies.txt, which scripts/rust-dependency-licenses.mjs generates from
+the crates' own sources and the platform packages ship.
+
+Runtime code of the build toolchain. The platform binaries are linked by zig 0.13.0 through cargo-zigbuild, which links in static runtime code that is not a Cargo crate. A link map of the x86_64
+Windows (x86_64-pc-windows-gnu, the target the package was built for until it moved to x86_64-pc-windows-gnullvm, which links the same zig components; no link map of the x86_64 gnullvm build is recorded here) and Linux (x86_64-unknown-linux-gnu, glibc 2.17 floor) binaries listed the objects below, and so
+did a link map of the aarch64 Linux binary (aarch64-unknown-linux-gnu, glibc 2.17 floor, zig 0.13.0, 2026-12-04): the glibc start-up files,
+the libc_nonshared objects and libunwind, and no compiler_rt object. The link line does carry zig's `libcompiler_rt.a` archive, so this statement covers only what the maps listed; the MIT text of zig's compiler_rt is retained either way. The aarch64 Windows target (aarch64-pc-windows-gnullvm) has no map recorded in this repository; a link map of a build of it (2026-12-05, linker `-MAP:`) listed the same compiler_rt groups below, including `fmod` and `log2` (and the single-precision `fmodf`), and uses the same zig components for its architecture, and the macOS list was read from the linker command cargo-zigbuild builds,
+because a cross link of the macOS targets does not complete.
+The maps were taken again from release builds that link the mimalloc allocator (zig 0.13.0, 2026-12-04) and list the same toolchain objects as before; the mimalloc code in them is the Cargo crate `libmimalloc-sys` (MIT), whose license text is in rust/third_party/licenses/dependencies.txt.
+- zig's compiler_rt (Copyright (c) Zig contributors, MIT, third_party/licenses/zig-LICENSE.txt) supplies, in the
+  Windows binaries (gnullvm, x86_64 and aarch64), the wide integer division, the 128-bit and double conversions, the stack
+  probe and the memory routines (memcpy, memmove, memset, memcmp); the math helpers `fmod`, `fmodf` and `log2` (the aarch64 gnullvm map lists them too); `ldexp` and the fused
+  multiply-add were listed in the x86_64 Windows map only, and on x86_64 also `ceil`, `floor`, `round` and `trunc`. Several of these math helpers are ported from musl
+  (Copyright (c) 2005-2020 Rich Felker, et al., MIT, third_party/licenses/musl-COPYRIGHT.txt), whose text is retained.
+- The mingw-w64 runtime (https://www.mingw-w64.org/), as bundled by zig, supplies the start-up code, the pseudo-relocation
+  and TLS support of the Windows binaries. Its linked files are placed in the public domain, or carry no notice and so fall
+  under the Zope Public License 2.1 of the mingw-w64 project (Copyright (c) 2009 - 2013 by the mingw-w64 project), the text of
+  which is retained in third_party/licenses/mingw-w64-COPYING.txt.
+- LLVM's libunwind (Apache-2.0 WITH LLVM-exception, third_party/licenses/llvm-libunwind-LICENSE.txt) supplies the stack
+  unwinder of the Windows and Linux binaries.
+- The glibc start-up files (Scrt1.o, crti.o, crtn.o) and the libc_nonshared objects (Copyright (C) Free Software Foundation,
+  Inc., LGPL-2.1-or-later with the exception that lets them be linked into combinations with other programs and those
+  combinations distributed without restriction) link the Linux binaries against the system glibc, which is not distributed
+  with them.
+macOS binaries link zig's compiler_rt (MIT, as above) and the system libSystem, libiconv and libcharset dynamically, and
+Windows binaries import the system DLLs; the import libraries carry no code.
+
+The published stub bundles in dist/stubs/*.js are built with tsup (MIT) and esbuild (MIT, Copyright (c) 2020 Evan Wallace) and
+contain their small runtime helpers (such as __defProp and __export). Their licence texts are
+third_party/licenses/esbuild-LICENSE.txt and third_party/licenses/tsup-LICENSE.txt.

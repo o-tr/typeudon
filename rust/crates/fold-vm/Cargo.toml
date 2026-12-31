@@ -1,0 +1,23 @@
+[package]
+name = "typeudon-fold-vm"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+rust-version = "1.100"
+
+[dependencies]
+inventory = "0.3.25"
+rustc-hash = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+typeudon-fold-core = { workspace = true }
+
+[features]
+test-support = []
+
+# Integration tests compile as a separate crate that the test configuration does not reach, so this feature is needed too.
+[dev-dependencies]
+typeudon-fold-vm = { path = ".", features = ["test-support"] }
+
+[lints]
+workspace = true

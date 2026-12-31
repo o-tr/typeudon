@@ -1,0 +1,9 @@
+disallowed-macros = [
+    { path = "typeudon_hir::ensure_supported", reason = "refusals go through the crate::refusals table; admission modules are the only allowed exception" },
+    { path = "typeudon_hir::bail_unsupported", reason = "refusals go through the crate::refusals table; admission modules are the only allowed exception" },
+]
+disallowed-methods = [
+    { path = "typeudon_hir::Unsupported::reject", reason = "refusals go through the crate::refusals table; admission modules are the only allowed exception" },
+    { path = "typeudon_hir::Unsupported::ask", reason = "refusals go through the crate::refusals table; admission modules are the only allowed exception" },
+    { path = "typeudon_hir::width_subtyping", reason = "refusals go through the crate::refusals table; admission modules are the only allowed exception" },
+]

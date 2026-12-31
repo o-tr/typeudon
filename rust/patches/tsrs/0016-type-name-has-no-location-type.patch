@@ -1,0 +1,24 @@
+diff --git a/crates/tsrs_checker/src/checker_15.rs b/crates/tsrs_checker/src/checker_15.rs
+index 9c9719a5..d801104a 100644
+--- a/crates/tsrs_checker/src/checker_15.rs
++++ b/crates/tsrs_checker/src/checker_15.rs
+@@ -3221,7 +3221,18 @@ impl Checker {
+ 
+     // checker.go:32652
+     pub fn get_type_at_location(&mut self, node: P<Node>) -> P<Type> {
+-        self.get_type_of_node(ast::get_reparsed_node_for_node(node).unwrap())
++        let node = ast::get_reparsed_node_for_node(node).unwrap();
++        // typeudon patch. The name inside a type node (the `F` of `F<number>`) has no type of its
++        // own here: the compiler asks every node of a subtree for its value type, and the declared
++        // type of the name would be read as one.
++        if matches!(
++            node.kind(),
++            Kind::Identifier | Kind::QualifiedName | Kind::PropertyAccessExpression
++        ) && ast::is_part_of_type_node(node)
++        {
++            return self.error_type;
++        }
++        self.get_type_of_node(node)
+     }
+ 
+     // checker.go:32656

@@ -1,0 +1,33 @@
+[package]
+name = "typeudon-backend"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+rust-version = "1.100"
+
+[dependencies]
+anyhow = { workspace = true }
+rayon = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+typeudon-fold-core = { workspace = true }
+typeudon-fold-vm = { workspace = true }
+typeudon-fold-dotnet-externs = { workspace = true }
+typeudon-fold-externs = { path = "../fold-externs" }
+typeudon-externs = { workspace = true }
+typeudon-hir = { path = "../hir" }
+typeudon-hir-passes = { path = "../hir-passes" }
+typeudon-semantics = { path = "../semantics" }
+typeudon-analysis = { path = "../analysis" }
+typeudon-instruction = { path = "../instruction" }
+
+[features]
+expansion-counter = []
+type-audit = []
+
+[dev-dependencies]
+typeudon-fold-vm = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

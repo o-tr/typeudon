@@ -1,0 +1,16 @@
+diff --git a/crates/tsrs_checker/src/checker_08.rs b/crates/tsrs_checker/src/checker_08.rs
+index 2bd6dc11..cbfd8322 100644
+--- a/crates/tsrs_checker/src/checker_08.rs
++++ b/crates/tsrs_checker/src/checker_08.rs
+@@ -2996,6 +2996,11 @@ impl Checker {
+     // checker.go:16816
+     #[inline]
+     pub fn get_type_of_symbol(&mut self, symbol: P<Symbol>) -> P<Type> {
++        if let Some(&(_, concrete)) =
++            self.type_parameter_instance.iter().find(|(s, _)| *s == symbol)
++        {
++            return concrete;
++        }
+         let check_flags = symbol.check_flags();
+         // Every branch of the worker but the last returns `value_symbol_links.resolved_type` when it is set: read it
+         // here, inlined, so that this hit returns without a call.

@@ -1,0 +1,176 @@
+diff --git a/crates/tsrs_checker/src/checker.rs b/crates/tsrs_checker/src/checker.rs
+index 1747be54..3f1a1e26 100644
+--- a/crates/tsrs_checker/src/checker.rs
++++ b/crates/tsrs_checker/src/checker.rs
+@@ -1514,6 +1514,12 @@ pub struct Checker {
+     pub(crate) flow_type_cache: Option<FxHashMap<P<Node>, P<Type>>>, // Go nil map, saved/restored as a whole
+     /// Types of arithmetic operations that are the left operand of another operation (typeudon patch).
+     pub(crate) arithmetic_operand_types: FxHashMap<P<Node>, (P<Type>, CheckMode)>,
++    /// The flow type of a reference per (reference, declared type, initial type, flow container)
++    /// (typeudon patch).
++    pub(crate) reference_flow_types: FxHashMap<(P<Node>, TypeId, TypeId, Option<P<Node>>), P<Type>>,
++    /// Counts reads of a call signature or member state that was still being resolved; a walk that
++    /// made one is not kept in `reference_flow_types` (typeudon patch).
++    pub(crate) provisional_signature_reads: u32,
+     /// First enclosing control flow container of a node, and whether a node is in an ambient or type
+     /// node, kept per node so that the walk up a deep expression is made once (typeudon patch).
+     pub(crate) flow_container_cache: FxHashMap<P<Node>, Option<P<Node>>>,
+@@ -2024,6 +2030,8 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
+         flow_invocation_count: 0,
+         flow_type_cache: None,
+         arithmetic_operand_types: FxHashMap::default(),
++        reference_flow_types: FxHashMap::default(),
++        provisional_signature_reads: 0,
+         flow_container_cache: FxHashMap::default(),
+         ambient_or_type_cache: FxHashMap::default(),
+         flow_memo: Box::new(crate::flowmemo::FlowMemo::new()),
+@@ -2601,6 +2609,8 @@ impl Checker {
+             flow_invocation_count: base.flow_invocation_count,
+             flow_type_cache: None,
+             arithmetic_operand_types: FxHashMap::default(),
++            reference_flow_types: FxHashMap::default(),
++            provisional_signature_reads: 0,
+             flow_container_cache: FxHashMap::default(),
+             ambient_or_type_cache: FxHashMap::default(),
+             flow_memo: Box::new(crate::flowmemo::FlowMemo::new()),
+@@ -3670,10 +3680,17 @@ impl Checker {
+         .sum()
+     }
+ 
++    /// How many flow nodes the walks of this checker have visited through the flow memo's frames, a
++    /// measure of the work of control flow analysis (typeudon patch).
++    pub fn flow_frames(&self) -> u32 {
++        self.flow_memo.frames()
++    }
++
+     /// Forgets the cached node types and project symbol types a binding pass may have created before
+     /// `type_parameter_instance` was final, so the next registration resolves every node under the
+     /// bound type parameters. Initialization links of the default library are kept.
+     pub fn forget_binding_caches(&mut self, file: P<Node>) {
++        self.reference_flow_types.clear();
+         self.node_links = Default::default();
+         self.signature_links = Default::default();
+         self.type_node_links = Default::default();
+diff --git a/crates/tsrs_checker/src/checker_04.rs b/crates/tsrs_checker/src/checker_04.rs
+index 8b1cdab6..60dd2f3a 100644
+--- a/crates/tsrs_checker/src/checker_04.rs
++++ b/crates/tsrs_checker/src/checker_04.rs
+@@ -3371,6 +3371,7 @@ impl Checker {
+             if cached == self.resolving_signature {
+                 // Re-entered while this call is resolved: the inner answer may not be the final one (flow memo).
+                 self.flow_memo.taint(0);
++                self.provisional_signature_reads = self.provisional_signature_reads.wrapping_add(1);
+                 self.shared_track.events |= 1; // sharedresults.rs
+                 self.note_call_reentry(node);
+             }
+diff --git a/crates/tsrs_checker/src/checker_13.rs b/crates/tsrs_checker/src/checker_13.rs
+index bc75ed72..683530a8 100644
+--- a/crates/tsrs_checker/src/checker_13.rs
++++ b/crates/tsrs_checker/src/checker_13.rs
+@@ -1635,6 +1635,7 @@ impl Checker {
+             // Resolving members can change this answer on a later flow walk. Do not memoize
+             // narrowing that depends on the unresolved member state.
+             self.flow_memo.taint(0);
++            self.provisional_signature_reads = self.provisional_signature_reads.wrapping_add(1);
+             self.shared_track.events |= 4; // sharedresults.rs
+         }
+         let Some(symbol) = t.symbol() else {
+diff --git a/crates/tsrs_checker/src/checker_14.rs b/crates/tsrs_checker/src/checker_14.rs
+index 9549819a..78fcf3cf 100644
+--- a/crates/tsrs_checker/src/checker_14.rs
++++ b/crates/tsrs_checker/src/checker_14.rs
+@@ -3148,6 +3148,7 @@ impl Checker {
+         {
+             // Not the final contextual type (flow memo).
+             self.flow_memo.taint(0);
++            self.provisional_signature_reads = self.provisional_signature_reads.wrapping_add(1);
+             self.shared_track.events |= 2; // sharedresults.rs
+             self.note_call_reentry(call_target);
+             self.resolving_signature
+diff --git a/crates/tsrs_checker/src/flow.rs b/crates/tsrs_checker/src/flow.rs
+index d1462dfa..f9a80649 100644
+--- a/crates/tsrs_checker/src/flow.rs
++++ b/crates/tsrs_checker/src/flow.rs
+@@ -160,6 +160,10 @@ impl Checker {
+         flow_container: Option<P<Node>>,
+         flow_node: Option<P<FlowNode>>,
+     ) -> P<Type> {
++        // typeudon patch. The flow memo keeps nothing under a try/finally statement, so asking
++        // again about a reference after n of them walked all n again. The answer for a reference's
++        // own flow node, found while nothing provisional was in progress, is kept per reference.
++        let own_flow_node = flow_node.is_none();
+         let flow_node = flow_node.or_else(|| get_flow_node_of_node(reference));
+         if self.flow_analysis_disabled
+             && !self.can_resolve_library_name_after_flow_limit(reference, flow_node)
+@@ -167,6 +171,21 @@ impl Checker {
+             return self.error_type;
+         }
+         let Some(flow_node) = flow_node else { return declared_type };
++        // Why not while flow analysis is disabled: the walks then answer only for library names.
++        let kept = (own_flow_node
++            && !self.flow_analysis_disabled
++            && self.flow_loop_stack.is_empty()
++            && self.type_resolutions.is_empty()
++            && self.active_mappers.is_empty()
++            && self.inline_level == 0)
++        .then(|| (reference, declared_type.id, initial_type.id, flow_container));
++        if let Some(known) = kept.and_then(|key| self.reference_flow_types.get(&key)) {
++            // Counted as the walk it replaces: callers compare the count to tell whether an
++            // expression's type rested on control flow.
++            self.flow_invocation_count += 1;
++            return *known;
++        }
++        let provisional = self.provisional_signature_reads;
+         let f = self.get_flow_state();
+         f.reference.set(Some(reference));
+         f.declared_type.set(Some(declared_type));
+@@ -263,6 +282,7 @@ impl Checker {
+         }
+         self.shared_flows.truncate(f.shared_flow_start.get());
+         self.put_flow_state(f);
++        let kept = kept.filter(|_| provisional == self.provisional_signature_reads);
+         // When the reference is 'x' in an 'x.length', 'x.push(value)', 'x.unshift(value)' or x[n] = value' operation,
+         // we give type 'any[]' to 'x' instead of using the type determined by control flow analysis such that operations
+         // on empty arrays are possible without implicit any errors and new element types can be inferred without
+@@ -283,9 +303,23 @@ impl Checker {
+                     .flags()
+                     .intersects(TypeFlags::Never)
+         {
+-            return declared_type;
++            return self.keep_reference_flow_type(kept, declared_type);
++        }
++        self.keep_reference_flow_type(kept, result_type)
++    }
++
++    // typeudon patch.
++    fn keep_reference_flow_type(
++        &mut self,
++        kept: Option<(P<Node>, TypeId, TypeId, Option<P<Node>>)>,
++        result: P<Type>,
++    ) -> P<Type> {
++        if let Some(key) = kept
++            && !self.flow_analysis_disabled
++        {
++            self.reference_flow_types.insert(key, result);
+         }
+-        result_type
++        result
+     }
+ 
+     // flow.go:117
+diff --git a/crates/tsrs_checker/src/flowmemo.rs b/crates/tsrs_checker/src/flowmemo.rs
+index 5505727c..7dba9b87 100644
+--- a/crates/tsrs_checker/src/flowmemo.rs
++++ b/crates/tsrs_checker/src/flowmemo.rs
+@@ -178,6 +178,11 @@ pub struct FlowMemo {
+ }
+ 
+ impl FlowMemo {
++    /// Serials taken so far: one per walk, frame, loop entry and type resolution (typeudon patch).
++    pub(crate) fn frames(&self) -> u32 {
++        self.serial
++    }
++
+     pub(crate) fn new() -> FlowMemo {
+         FlowMemo {
+             mode: mode_from_env(),

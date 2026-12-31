@@ -1,0 +1,67 @@
+diff --git a/crates/tsrs_checker/src/checker.rs b/crates/tsrs_checker/src/checker.rs
+index 3e578732..1747be54 100644
+--- a/crates/tsrs_checker/src/checker.rs
++++ b/crates/tsrs_checker/src/checker.rs
+@@ -1695,6 +1695,9 @@ pub struct Checker {
+     /// Type parameters that resolve to a concrete type for this checker (an instantiation environment).
+     pub type_parameter_instance: Vec<(P<Symbol>, P<Type>)>,
+     pub type_node_instance: Vec<(P<Node>, P<Type>)>,
++    /// Reads through the sole number index signature of an object with no other members answer
++    /// `undefined` too, as under `noUncheckedIndexedAccess` but for these objects only.
++    pub absent_number_index: bool,
+ }
+ 
+ // checker.go:911
+@@ -2129,6 +2132,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
+         is_fork: false,
+         type_parameter_instance: Vec::new(),
+         type_node_instance: Vec::new(),
++        absent_number_index: false,
+     });
+     c.undefined_symbol = c.new_symbol(SymbolFlags::Property, "undefined");
+     c.arguments_symbol = c.new_symbol(SymbolFlags::Property, "arguments");
+@@ -2732,6 +2736,7 @@ impl Checker {
+             is_fork: true,
+             type_parameter_instance: Vec::new(),
+         type_node_instance: Vec::new(),
++        absent_number_index: base.absent_number_index,
+         });
+         c.name_resolver = c.create_name_resolver();
+         c.name_resolver_for_suggestion = c.create_name_resolver_for_suggestion();
+diff --git a/crates/tsrs_checker/src/checker_13.rs b/crates/tsrs_checker/src/checker_13.rs
+index 5a70ee9c..bc75ed72 100644
+--- a/crates/tsrs_checker/src/checker_13.rs
++++ b/crates/tsrs_checker/src/checker_13.rs
+@@ -3010,8 +3010,9 @@ impl Checker {
+         }
+         // In noUncheckedIndexedAccess mode, indexed access operations that occur in an expression in a read position and resolve to
+         // an index signature have 'undefined' included in their type.
+-        if self.compiler_options.no_unchecked_indexed_access == Tristate::True
+-            && access_flags.intersects(AccessFlags::ExpressionPosition)
++        if access_flags.intersects(AccessFlags::ExpressionPosition)
++            && (self.compiler_options.no_unchecked_indexed_access == Tristate::True
++                || self.absent_number_index && self.is_number_index_signature_only_type(object_type))
+         {
+             access_flags |= AccessFlags::IncludeUndefined;
+         }
+@@ -3830,6 +3831,20 @@ impl Checker {
+     }
+ 
+     // checker.go:27835
++    pub fn is_number_index_signature_only_type(&mut self, t: P<Type>) -> bool {
++        // Why the index signature is read before the properties: listing them materializes every
++        // inherited member, which only the objects that pass the other conditions need.
++        t.flags().intersects(TypeFlags::Object)
++            && !self.is_generic_mapped_type(t)
++            && matches!(
++                &self.get_index_infos_of_type(t)[..],
++                [info] if info.key_type.get() == Some(self.number_type)
++            )
++            && self.get_signatures_of_type(t, SignatureKind::Call).is_empty()
++            && self.get_signatures_of_type(t, SignatureKind::Construct).is_empty()
++            && self.get_properties_of_object_type(t).is_empty()
++    }
++
+     pub(crate) fn is_string_index_signature_only_type_worker(&mut self, t: P<Type>) -> bool {
+         t.flags().intersects(TypeFlags::Object)
+             && !t.object_flags().intersects(ObjectFlags::ClassOrInterface | ObjectFlags::Reference)

@@ -1,0 +1,36 @@
+diff --git a/crates/tsrs_checker/src/checker.rs b/crates/tsrs_checker/src/checker.rs
+index 25cc5ed0..2a366baf 100644
+--- a/crates/tsrs_checker/src/checker.rs
++++ b/crates/tsrs_checker/src/checker.rs
+@@ -3662,6 +3662,31 @@ impl Checker {
+         .sum()
+     }
+ 
++    /// Forgets the cached node types and project symbol types a binding pass may have created before
++    /// `type_parameter_instance` was final, so the next registration resolves every node under the
++    /// bound type parameters. Initialization links of the default library are kept.
++    pub fn forget_binding_caches(&mut self, file: P<Node>) {
++        self.node_links = Default::default();
++        self.signature_links = Default::default();
++        self.type_node_links = Default::default();
++        fn collect(node: P<Node>, out: &mut Vec<P<Node>>) {
++            out.push(node);
++            node.for_each_child(&mut |child| {
++                collect(child, out);
++                false
++            });
++        }
++        let mut nodes = Vec::new();
++        collect(file, &mut nodes);
++        for node in nodes {
++            for symbol in [node.symbol(), node.local_symbol()].into_iter().flatten() {
++                if let Some(links) = self.value_symbol_links.try_get_if_id_assigned(symbol) {
++                    links.resolved_type.set(None);
++                }
++            }
++        }
++    }
++
+     /// tsrs-only (`--maxMemory`): empties the relation caches between two files (results are recomputed on
+     /// demand).
+     pub fn clear_relation_caches(&self) {

@@ -1,0 +1,88 @@
+diff --git a/crates/tsrs_checker/src/checker.rs b/crates/tsrs_checker/src/checker.rs
+index aa236cf0..d3bdd682 100644
+--- a/crates/tsrs_checker/src/checker.rs
++++ b/crates/tsrs_checker/src/checker.rs
+@@ -1512,6 +1512,8 @@ pub struct Checker {
+     pub(crate) flow_analysis_disabled: bool,
+     pub(crate) flow_invocation_count: u32,
+     pub(crate) flow_type_cache: Option<FxHashMap<P<Node>, P<Type>>>, // Go nil map, saved/restored as a whole
++    /// Types of arithmetic operations that are the left operand of another operation (typeudon patch).
++    pub(crate) arithmetic_operand_types: FxHashMap<P<Node>, (P<Type>, CheckMode)>,
+     /// The flow memo (flowmemo.rs). Boxed: the checker's hot fields keep their offsets.
+     pub(crate) flow_memo: Box<crate::flowmemo::FlowMemo>,
+     pub(crate) last_flow_node: Option<P<FlowNode>>,
+@@ -2011,6 +2013,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
+         flow_analysis_disabled: false,
+         flow_invocation_count: 0,
+         flow_type_cache: None,
++        arithmetic_operand_types: FxHashMap::default(),
+         flow_memo: Box::new(crate::flowmemo::FlowMemo::new()),
+         last_flow_node: None,
+         last_flow_node_reachable: false,
+@@ -2582,6 +2585,7 @@ impl Checker {
+             flow_analysis_disabled: base.flow_analysis_disabled,
+             flow_invocation_count: base.flow_invocation_count,
+             flow_type_cache: None,
++            arithmetic_operand_types: FxHashMap::default(),
+             flow_memo: Box::new(crate::flowmemo::FlowMemo::new()),
+             last_flow_node: None,
+             last_flow_node_reachable: false,
+diff --git a/crates/tsrs_checker/src/checker_06.rs b/crates/tsrs_checker/src/checker_06.rs
+index 6fd995a3..932853bf 100644
+--- a/crates/tsrs_checker/src/checker_06.rs
++++ b/crates/tsrs_checker/src/checker_06.rs
+@@ -2843,6 +2843,45 @@ impl Checker {
+         )
+     }
+ 
++    // typeudon patch. The type of a left operand that is itself an arithmetic operation is kept, so
++    // that a left-deep chain of n operations is checked once and not once per link beneath each
++    // link (n^2 checks, each walking up to n ancestors). Why only these operations: the operands of
++    // arithmetic are not contextually typed, so the type depends on the node alone. Why only without a
++    // flow loop in progress: a variable may then have a transient type that must not be kept.
++    fn check_left_operand_of_operation(&mut self, left: P<Node>, check_mode: CheckMode) -> P<Type> {
++        let cacheable = matches!(check_mode, CheckMode::Normal | CheckMode::TypeOnly)
++            && self.flow_loop_stack.is_empty()
++            && left.kind() == Kind::BinaryExpression
++            && matches!(
++                left.as_binary_expression().operator_token().kind(),
++                Kind::PlusToken
++                    | Kind::MinusToken
++                    | Kind::AsteriskToken
++                    | Kind::SlashToken
++                    | Kind::PercentToken
++                    | Kind::AsteriskAsteriskToken
++                    | Kind::LessThanLessThanToken
++                    | Kind::GreaterThanGreaterThanToken
++                    | Kind::GreaterThanGreaterThanGreaterThanToken
++                    | Kind::BarToken
++                    | Kind::CaretToken
++                    | Kind::AmpersandToken
++            );
++        if !cacheable {
++            return self.check_expression_ex(left, check_mode);
++        }
++        // Why the mode is kept: a type found under `TypeOnly` may have skipped diagnostics, so it
++        // must not stand for a `Normal` check, which would then never report them.
++        if let Some(&(known, mode)) = self.arithmetic_operand_types.get(&left)
++            && (mode == CheckMode::Normal || check_mode == CheckMode::TypeOnly)
++        {
++            return known;
++        }
++        let ty = self.check_expression_ex(left, check_mode);
++        self.arithmetic_operand_types.insert(left, (ty, check_mode));
++        ty
++    }
++
+     // checker.go:12539
+     fn check_binary_like_expression(
+         &mut self,
+@@ -2865,7 +2904,7 @@ impl Checker {
+                 right.kind() == Kind::ThisKeyword,
+             );
+         }
+-        let mut left_type = self.check_expression_ex(left, check_mode);
++        let mut left_type = self.check_left_operand_of_operation(left, check_mode);
+         let mut right_type = self.check_expression_ex(right, check_mode);
+         if ast::is_logical_or_coalescing_binary_operator(operator) {
+             let mut parent = left.parent().unwrap().parent().unwrap();

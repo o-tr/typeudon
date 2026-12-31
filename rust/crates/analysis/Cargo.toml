@@ -1,0 +1,25 @@
+[package]
+name = "typeudon-analysis"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+rust-version = "1.100"
+
+[dependencies]
+typeudon-externs = { workspace = true }
+anyhow = { workspace = true }
+rayon = { workspace = true }
+oxc_ecmascript = { workspace = true }
+typeudon-hir = { path = "../hir" }
+typeudon-hir-passes = { path = "../hir-passes" }
+typeudon-semantics = { path = "../semantics" }
+
+[dev-dependencies]
+typeudon-test-support = { path = "../test-support" }
+
+[features]
+budget-counter = []
+
+[lints]
+workspace = true

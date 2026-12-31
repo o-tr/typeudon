@@ -1,0 +1,45 @@
+diff --git a/crates/tsrs_checker/src/checker.rs b/crates/tsrs_checker/src/checker.rs
+index 5e6c78c2..25cc5ed0 100644
+--- a/crates/tsrs_checker/src/checker.rs
++++ b/crates/tsrs_checker/src/checker.rs
+@@ -1692,6 +1692,8 @@ pub struct Checker {
+     pub is_fork: bool,
+     /// Per-union index over a generic `TypeReference` argument for distributive conditionals (`checker_11.rs`).
+     pub(crate) union_ref_arg_indices: FxHashMap<(P<Type>, P<Type>, usize), UnionRefArgIndex>,
++    /// Type parameters that resolve to a concrete type for this checker (an instantiation environment).
++    pub type_parameter_instance: Vec<(P<Symbol>, P<Type>)>,
+ }
+ 
+ // checker.go:911
+@@ -2124,6 +2126,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
+         overlay: Box::default(),
+         seed_mode: false,
+         is_fork: false,
++        type_parameter_instance: Vec::new(),
+     });
+     c.undefined_symbol = c.new_symbol(SymbolFlags::Property, "undefined");
+     c.arguments_symbol = c.new_symbol(SymbolFlags::Property, "arguments");
+@@ -2725,6 +2728,7 @@ impl Checker {
+             overlay: Box::default(),
+             seed_mode: false,
+             is_fork: true,
++            type_parameter_instance: Vec::new(),
+         });
+         c.name_resolver = c.create_name_resolver();
+         c.name_resolver_for_suggestion = c.create_name_resolver_for_suggestion();
+diff --git a/crates/tsrs_checker/src/checker_12.rs b/crates/tsrs_checker/src/checker_12.rs
+index c7bcb5f2..6fd0c791 100644
+--- a/crates/tsrs_checker/src/checker_12.rs
++++ b/crates/tsrs_checker/src/checker_12.rs
+@@ -306,6 +306,11 @@ impl Checker {
+         if flags.intersects(SymbolFlags::Class | SymbolFlags::Interface) {
+             return Some(self.get_declared_type_of_class_or_interface(symbol));
+         } else if flags.intersects(SymbolFlags::TypeParameter) {
++            if let Some(&(_, concrete)) =
++                self.type_parameter_instance.iter().find(|(s, _)| *s == symbol)
++            {
++                return Some(concrete);
++            }
+             return Some(self.get_declared_type_of_type_parameter(symbol));
+         } else if flags.intersects(SymbolFlags::TypeAlias) {
+             return Some(self.get_declared_type_of_type_alias(symbol));

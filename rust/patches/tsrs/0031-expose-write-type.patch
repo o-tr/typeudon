@@ -1,0 +1,7 @@
+--- a/crates/tsrs_checker/src/checker_08.rs
++++ b/crates/tsrs_checker/src/checker_08.rs
+@@ -2904,3 +2904,3 @@
+     // checker.go:16757
+-    pub(crate) fn get_write_type_of_symbol(&mut self, symbol: P<Symbol>) -> Option<P<Type>> {
++    pub fn get_write_type_of_symbol(&mut self, symbol: P<Symbol>) -> Option<P<Type>> {
+         let check_flags = symbol.check_flags();

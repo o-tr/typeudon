@@ -1,0 +1,177 @@
+diff --git a/crates/tsrs_checker/src/checker.rs b/crates/tsrs_checker/src/checker.rs
+--- a/crates/tsrs_checker/src/checker.rs
++++ b/crates/tsrs_checker/src/checker.rs
+@@ -1512,6 +1512,10 @@ pub struct Checker {
+     pub(crate) flow_analysis_disabled: bool,
+     pub(crate) flow_invocation_count: u32,
+     pub(crate) flow_type_cache: Option<FxHashMap<P<Node>, P<Type>>>, // Go nil map, saved/restored as a whole
++    /// Keep the types of object literals and conditionals once found (typeudon patch).
++    pub keep_value_types: bool,
++    pub(crate) kept_value_types: FxHashMap<P<Node>, P<Type>>,
++    pub(crate) kept_contextual_types: FxHashMap<P<Node>, Option<P<Type>>>,
+     /// Types of arithmetic operations that are the left operand of another operation (typeudon patch).
+     pub(crate) arithmetic_operand_types: FxHashMap<P<Node>, (P<Type>, CheckMode)>,
+     /// The flow type of a reference per (reference, declared type, initial type, flow container)
+@@ -2034,6 +2038,9 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
+         flow_analysis_disabled: false,
+         flow_invocation_count: 0,
+         flow_type_cache: None,
++        keep_value_types: false,
++        kept_value_types: FxHashMap::default(),
++        kept_contextual_types: FxHashMap::default(),
+         arithmetic_operand_types: FxHashMap::default(),
+         reference_flow_types: FxHashMap::default(),
+         provisional_signature_reads: 0,
+@@ -2615,6 +2622,9 @@ impl Checker {
+             flow_analysis_disabled: base.flow_analysis_disabled,
+             flow_invocation_count: base.flow_invocation_count,
+             flow_type_cache: None,
++            keep_value_types: false,
++            kept_value_types: FxHashMap::default(),
++            kept_contextual_types: FxHashMap::default(),
+             arithmetic_operand_types: FxHashMap::default(),
+             reference_flow_types: FxHashMap::default(),
+             provisional_signature_reads: 0,
+@@ -3699,6 +3709,8 @@ impl Checker {
+     /// `type_parameter_instance` was final, so the next registration resolves every node under the
+     /// bound type parameters. Initialization links of the default library are kept.
+     pub fn forget_binding_caches(&mut self, file: P<Node>) {
++        self.kept_value_types.clear();
++        self.kept_contextual_types.clear();
+         self.reference_flow_types.clear();
+         self.node_links = Default::default();
+         self.signature_links = Default::default();
+diff --git a/crates/tsrs_checker/src/checker_04.rs b/crates/tsrs_checker/src/checker_04.rs
+--- a/crates/tsrs_checker/src/checker_04.rs
++++ b/crates/tsrs_checker/src/checker_04.rs
+@@ -2022,11 +2022,84 @@ impl Checker {
+         self.check_expression_ex(node, CheckMode::Normal)
+     }
+ 
++    // typeudon patch. A check gives new types for the literals written in an expression each time,
++    // and the compiler tells by the identity of a type which question it has answered. So a kept
++    // answer is given out as a check would give it: new, down through the literals it holds.
++    fn new_identity(&mut self, t: P<Type>) -> P<Type> {
++        if t.flags().intersects(TypeFlags::Union) {
++            let types: Vec<P<Type>> = t.types().iter().map(|&t| self.new_identity(t)).collect();
++            return if types == t.types() { t } else { self.get_union_type(&types) };
++        }
++        if t.object_flags().intersects(ObjectFlags::ArrayLiteral) {
++            let held = self.get_type_arguments(t);
++            let new: Vec<P<Type>> = held.iter().map(|&t| self.new_identity(t)).collect();
++            if new == held {
++                return t;
++            }
++            let reference = self.create_normalized_type_reference(t.target().unwrap(), &new);
++            return self.create_array_literal_type(reference);
++        }
++        // Why only a fresh one: what a variable holds is the same type on every check.
++        if !t.object_flags().contains(ObjectFlags::ObjectLiteral | ObjectFlags::FreshLiteral) {
++            return t;
++        }
++        let resolved = self.resolve_structured_type_members(t);
++        let properties = self.get_properties_of_object_type(t);
++        let members = SymbolTable::with_capacity(properties.len());
++        for &property in properties {
++            let links = self.value_symbol_links.get(property);
++            let (Some(target), Some(held)) = (links.target(), links.resolved_type.get()) else {
++                members.set(property.name(), property);
++                continue;
++            };
++            let name_type = links.name_type();
++            let copy = self.new_symbol_ex(property.flags(), property.name(), property.check_flags());
++            copy.set_declarations_static(property.declarations());
++            copy.set_parent(property.parent());
++            copy.set_value_declaration(property.value_declaration());
++            let held = self.new_identity(held);
++            let links = self.value_symbol_links.get(copy);
++            links.resolved_type.set(Some(held));
++            links.set_target(Some(target));
++            if name_type.is_some() {
++                links.set_name_type(name_type);
++            }
++            members.set(copy.name(), copy);
++        }
++        let copy = self.new_anonymous_type(
++            t.symbol(),
++            Some(members),
++            &[],
++            &[],
++            resolved.index_infos(),
++        );
++        copy.object_flags.set(copy.object_flags_lazy() | t.object_flags());
++        if let Some(&pattern) = self.pattern_for_type.get(&t) {
++            self.pattern_for_type.insert(copy, pattern);
++        }
++        copy
++    }
++
+     // checker.go:7729
+     pub(crate) fn check_expression_ex(&mut self, node: P<Node>, check_mode: CheckMode) -> P<Type> {
+         let save_current_node = self.current_node;
+         self.current_node = Some(node);
+         self.instantiation_count = 0;
++        // typeudon patch. A question about one node of a nested value checks the whole value beneath
++        // it, so n questions about n nested object literals or conditionals were n^2 checks. Why only
++        // while the caller asks for it: the check reports diagnostics, which a kept type would skip.
++        // Why these conditions: a forced contextual type, an inference or a flow loop in progress can
++        // give a type that holds only until it ends.
++        let kept = self.keep_value_types
++            && matches!(check_mode, CheckMode::Normal | CheckMode::TypeOnly)
++            && matches!(node.kind(), Kind::ObjectLiteralExpression | Kind::ConditionalExpression)
++            && self.flow_loop_stack.is_empty()
++            && self.inference_context_infos.is_empty()
++            && self.contextual_infos.iter().all(|info| info.is_cache);
++        if kept && let Some(&known) = self.kept_value_types.get(&node) {
++            self.current_node = save_current_node;
++            return self.new_identity(known);
++        }
+         self.expression_checks = self.expression_checks.wrapping_add(1);
+         let uninstantiated_type = self.check_expression_worker(node, check_mode);
+         let t = self.instantiate_type_with_single_generic_call_signature(
+@@ -2037,6 +2110,9 @@ impl Checker {
+         if is_const_enum_object_type(t) {
+             self.check_const_enum_access(node, t);
+         }
++        if kept {
++            self.kept_value_types.insert(node, t);
++        }
+         self.current_node = save_current_node;
+         self.end_instantiation_count();
+         t
+diff --git a/crates/tsrs_checker/src/checker_14.rs b/crates/tsrs_checker/src/checker_14.rs
+--- a/crates/tsrs_checker/src/checker_14.rs
++++ b/crates/tsrs_checker/src/checker_14.rs
+@@ -2422,6 +2422,32 @@ impl Checker {
+         {
+             return self.contextual_infos[index].t;
+         }
++        // typeudon patch. The expected type of an object literal inside others is found through each
++        // of them, and every const-context question asks it of each in turn. Kept under the same
++        // conditions as `kept_value_types`.
++        let kept = self.keep_value_types
++            && context_flags == ContextFlags::None
++            && node.kind() == Kind::ObjectLiteralExpression
++            && self.flow_loop_stack.is_empty()
++            && self.inference_context_infos.is_empty()
++            && self.contextual_infos.iter().all(|info| info.is_cache);
++        if !kept {
++            return self.find_contextual_type(node, context_flags);
++        }
++        if let Some(&known) = self.kept_contextual_types.get(&node) {
++            return known;
++        }
++        let found = self.find_contextual_type(node, context_flags);
++        self.kept_contextual_types.insert(node, found);
++        found
++    }
++
++    // typeudon patch: the body of `get_contextual_type` past the contextual stack.
++    fn find_contextual_type(
++        &mut self,
++        node: P<Node>,
++        context_flags: ContextFlags,
++    ) -> Option<P<Type>> {
+         let parent = node.parent().unwrap();
+         match parent.kind() {
+             Kind::VariableDeclaration

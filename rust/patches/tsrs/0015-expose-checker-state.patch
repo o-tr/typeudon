@@ -1,0 +1,59 @@
+diff --git a/crates/tsrs_checker/src/checker.rs b/crates/tsrs_checker/src/checker.rs
+index 71483763..0db08ad1 100644
+--- a/crates/tsrs_checker/src/checker.rs
++++ b/crates/tsrs_checker/src/checker.rs
+@@ -1305,7 +1305,7 @@ pub struct Checker {
+     pub(crate) symbol_container_links: LinkStore<Symbol, ContainingSymbolLinks>,
+     pub(crate) source_file_links: LinkStore<SourceFile, SourceFileLinks>,
+     pub(crate) reg_exp_scanner: Option<Box<Scanner>>,
+-    pub(crate) pattern_for_type: FxHashMap<P<Type>, P<Node>>,
++    pub pattern_for_type: FxHashMap<P<Type>, P<Node>>,
+     // Go `memberLayoutCount`, `memberLayoutCache`, `layoutMembers` and `layoutBaseIndices` (member layouts of
+     // classes, interfaces and their references, `resolve_object_type_members`).
+     pub(crate) member_layout_count: u32,
+@@ -1417,9 +1417,9 @@ pub struct Checker {
+     pub number_type: P<Type>,
+     pub(crate) bigint_type: P<Type>,
+     pub(crate) regular_false_type: P<Type>,
+-    pub(crate) false_type: P<Type>,
++    pub false_type: P<Type>,
+     pub(crate) regular_true_type: P<Type>,
+-    pub(crate) true_type: P<Type>,
++    pub true_type: P<Type>,
+     pub boolean_type: P<Type>,
+     pub(crate) es_symbol_type: P<Type>,
+     pub void_type: P<Type>,
+@@ -1468,13 +1468,13 @@ pub struct Checker {
+     pub(crate) pattern_ambient_module_augmentations: Option<P<SymbolTable>>,
+     pub(crate) pattern_ambient_module_augmentation_targets: Option<P<SymbolTable>>,
+     pub(crate) module_import_attributes_types: FxHashMap<P<Symbol>, P<Type>>,
+-    pub(crate) global_object_type: P<Type>,
++    pub global_object_type: P<Type>,
+     pub(crate) global_function_type: P<Type>,
+     pub(crate) global_callable_function_type: P<Type>,
+     pub(crate) global_newable_function_type: P<Type>,
+-    pub(crate) global_array_type: P<Type>,
+-    pub(crate) global_readonly_array_type: P<Type>,
+-    pub(crate) global_string_type: P<Type>,
++    pub global_array_type: P<Type>,
++    pub global_readonly_array_type: P<Type>,
++    pub global_string_type: P<Type>,
+     pub(crate) global_number_type: P<Type>,
+     pub(crate) global_boolean_type: P<Type>,
+     pub global_reg_exp_type: P<Type>,
+diff --git a/crates/tsrs_checker/src/types.rs b/crates/tsrs_checker/src/types.rs
+index aa043595..2693f551 100644
+--- a/crates/tsrs_checker/src/types.rs
++++ b/crates/tsrs_checker/src/types.rs
+@@ -3383,6 +3383,11 @@ impl Signature {
+     pub fn target(&self) -> Option<P<Signature>> {
+         self.target.get()
+     }
++    /// The mapper that instantiated this signature (typeudon patch).
++    #[inline]
++    pub fn mapper(&self) -> Option<P<TypeMapper>> {
++        self.mapper.get()
++    }
+     #[inline]
+     fn rare_for_write(&self) -> P<SignatureRare> {
+         if let Some(rare) = self.rare.tail() {

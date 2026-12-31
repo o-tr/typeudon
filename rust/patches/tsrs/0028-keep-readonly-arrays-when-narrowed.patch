@@ -1,0 +1,85 @@
+--- a/crates/tsrs_checker/src/flow.rs
++++ b/crates/tsrs_checker/src/flow.rs
+@@ -1962,17 +1962,81 @@
+         check_derived: bool,
+     ) -> P<Type> {
+         if !t.flags().intersects(TypeFlags::Union) {
+-            return self.get_narrowed_type_worker(t, candidate, assume_true, check_derived);
++            let narrowed = self.get_narrowed_type_worker(t, candidate, assume_true, check_derived);
++            return self.keep_readonly_arrays(t, candidate, assume_true, narrowed);
+         }
+         let key = NarrowedTypeKey { t, candidate, assume_true, check_derived };
+         if let Some(&narrowed_type) = self.narrowed_types.get(&key) {
+             return narrowed_type;
+         }
+         let narrowed_type = self.get_narrowed_type_worker(t, candidate, assume_true, check_derived);
++        let narrowed_type = self.keep_readonly_arrays(t, candidate, assume_true, narrowed_type);
+         self.narrowed_types.insert(key, narrowed_type);
+         narrowed_type
+     }
+ 
++    // Not in TypeScript: a test such as `Array.isArray` names a mutable array type, which would
++    // let a value held as a readonly array be written. What was readonly stays readonly, so the
++    // write is a type error where the value is narrowed, whatever route it took there.
++    fn keep_readonly_arrays(
++        &mut self,
++        t: P<Type>,
++        candidate: P<Type>,
++        assume_true: bool,
++        narrowed: P<Type>,
++    ) -> P<Type> {
++        if !assume_true || t.flags().intersects(TypeFlags::AnyOrUnknown) {
++            return narrowed;
++        }
++        let parts = |ty: P<Type>| {
++            if ty.flags().intersects(TypeFlags::Union) {
++                ty.types().to_vec()
++            } else {
++                vec![ty]
++            }
++        };
++        let held = parts(t);
++        let candidates = parts(candidate);
++        let mut kept = Vec::new();
++        for &part in &held {
++            let constraint = self.get_base_constraint_of_type(part).unwrap_or(part);
++            for arm in parts(constraint) {
++                if !self.is_readonly_only_array(arm) {
++                    continue;
++                }
++                let passes = candidates.iter().any(|&c| {
++                    self.is_type_assignable_to(c, self.any_array_type)
++                        && self.is_type_assignable_to(c, arm)
++                });
++                if passes {
++                    kept.push(part);
++                    break;
++                }
++            }
++        }
++        if kept.is_empty() {
++            return narrowed;
++        }
++        for part in parts(narrowed) {
++            let mutable = self.is_type_assignable_to(part, self.any_array_type);
++            // Why an intersection with another held arm stays: that arm can be what passes.
++            let other_arm = part.flags().intersects(TypeFlags::Intersection)
++                && part.types().iter().any(|&member| {
++                    held.contains(&member) && !self.is_readonly_only_array(member)
++                });
++            if !mutable || held.contains(&part) || other_arm {
++                kept.push(part);
++            }
++        }
++        self.get_union_type(&kept)
++    }
++
++    fn is_readonly_only_array(&mut self, t: P<Type>) -> bool {
++        !t.flags().intersects(TypeFlags::Never)
++            && self.is_type_assignable_to(t, self.any_readonly_array_type)
++            && !self.is_type_assignable_to(t, self.any_array_type)
++    }
++
+     // flow.go:859
+     fn get_narrowed_type_worker(
+         &mut self,

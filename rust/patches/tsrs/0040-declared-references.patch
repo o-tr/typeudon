@@ -1,0 +1,48 @@
+diff --git a/crates/tsrs_checker/src/checker.rs b/crates/tsrs_checker/src/checker.rs
+index 7c4a3bf..c9e5a79 100644
+--- a/crates/tsrs_checker/src/checker.rs
++++ b/crates/tsrs_checker/src/checker.rs
+@@ -1762,6 +1762,8 @@ pub struct Checker {
+     /// Reads through the sole number index signature of an object with no other members answer
+     /// `undefined` too, as under `noUncheckedIndexedAccess` but for these objects only.
+     pub absent_number_index: bool,
++    /// References that answer their declared type here, whatever control flow narrowed it to.
++    pub declared_references: rustc_hash::FxHashSet<P<Node>>,
+     /// The value of a `yield` may be `undefined` too: `next()` sends nothing, whatever type the
+     /// generator declares.
+     pub absent_sent_value: bool,
+@@ -2219,6 +2221,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
+         type_parameter_instance: Vec::new(),
+         type_node_instance: Vec::new(),
+         absent_number_index: false,
++        declared_references: rustc_hash::FxHashSet::default(),
+         // The option that makes an element read `undefined` makes the value of a `yield` so too.
+         absent_sent_value: compiler_options.no_unchecked_indexed_access == Tristate::True,
+         stable_field_proof: None,
+@@ -2837,6 +2840,7 @@ impl Checker {
+             type_parameter_instance: Vec::new(),
+         type_node_instance: Vec::new(),
+         absent_number_index: base.absent_number_index,
++        declared_references: base.declared_references.clone(),
+         absent_sent_value: base.absent_sent_value,
+         stable_field_proof: base.stable_field_proof,
+         written_pattern_alias_origin: base.written_pattern_alias_origin,
+diff --git a/crates/tsrs_checker/src/flow.rs b/crates/tsrs_checker/src/flow.rs
+index 9331774..8e0bce2 100644
+--- a/crates/tsrs_checker/src/flow.rs
++++ b/crates/tsrs_checker/src/flow.rs
+@@ -179,6 +179,14 @@ impl Checker {
+             return self.error_type;
+         }
+         let Some(flow_node) = flow_node else { return declared_type };
++        // Why not an automatic type: that is only a marker for what control flow finds.
++        if own_flow_node
++            && declared_type != self.auto_type
++            && declared_type != self.auto_array_type
++            && self.declared_references.contains(&reference)
++        {
++            return declared_type;
++        }
+         // Why not while flow analysis is disabled: the walks then answer only for library names.
+         let kept = (own_flow_node
+             && !self.flow_analysis_disabled

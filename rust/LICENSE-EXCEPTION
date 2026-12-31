@@ -1,0 +1,34 @@
+TypeUdon compiler additional permissions (GNU GPL version 3, section 7)
+
+The copyright holders of TypeUdon grant the following additional permissions
+for the portions of the compiler for which they have authority to do so.
+These permissions also apply if a later version of the GPL is selected, to
+the extent that the relevant license permits additional permissions.
+
+1. Output exception
+
+You may use, copy, modify, combine and convey compiled output (including
+.tasm, Udon Assembly, serialized Udon programs, worlds, and other forms
+derived from the output) containing code or data generated or inserted
+from TypeUdon's own sources, under terms of your choice. No source-code
+offer, license notice or attribution is required for those portions of
+the output. This permission does not cover the compiler itself, or any
+of its source files, templates or libraries conveyed as such. It does
+not change the license of your input or of any third-party material
+included in the output.
+
+2. Embedded declaration data
+
+You may combine and convey the compiler with the standard TypeScript
+library declaration files supplied by tsrs, including their third-party
+documentation, under the GPL for the compiler and the applicable
+upstream licenses for the declaration files and documentation. You may
+retain those separate licenses even when the declaration data is
+embedded in the compiler executable. This permission does not waive
+any third-party license condition, including attribution, ShareAlike
+where applicable, or the obligation to provide Corresponding Source
+for the compiler under the GPL.
+
+Neither permission grants any rights in third-party material beyond the
+rights granted by its own copyright holders. The Unity importer and
+TypeScript stubs are not relicensed by these permissions.

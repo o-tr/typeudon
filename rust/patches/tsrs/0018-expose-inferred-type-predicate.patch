@@ -1,0 +1,19 @@
+diff --git a/crates/tsrs_checker/src/exports.rs b/crates/tsrs_checker/src/exports.rs
+index 8100198..c4befaf 100644
+--- a/crates/tsrs_checker/src/exports.rs
++++ b/crates/tsrs_checker/src/exports.rs
+@@ -368,6 +368,14 @@ impl Checker {
+     ) -> Option<P<TypePredicate>> {
+         self.get_type_predicate_of_signature(sig)
+     }
++
++    /// The predicate TypeScript would infer for `fn_` from its body if none were written.
++    pub fn get_type_predicate_from_body_exported(
++        &mut self,
++        fn_: P<Node>,
++    ) -> Option<P<TypePredicate>> {
++        self.get_type_predicate_from_body(fn_)
++    }
+ }
+ 
+ // exports.go:231

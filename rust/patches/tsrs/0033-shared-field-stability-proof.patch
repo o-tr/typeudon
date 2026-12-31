@@ -1,0 +1,197 @@
+--- a/crates/tsrs_checker/src/checker.rs
++++ b/crates/tsrs_checker/src/checker.rs
+@@ -1713,6 +1713,9 @@
+     /// The value of a `yield` may be `undefined` too: `next()` sends nothing, whatever type the
+     /// generator declares.
+     pub absent_sent_value: bool,
++    /// Compiler-supplied proof of a stable initialized private field declaration, shared by the
++    /// checker and the compiler's pattern consumer.
++    pub stable_field_proof: Option<fn(&mut Checker, P<tsrs_ast::Node>) -> bool>,
+ }
+ 
+ // checker.go:911
+@@ -2156,6 +2159,7 @@
+         absent_number_index: false,
+         // The option that makes an element read `undefined` makes the value of a `yield` so too.
+         absent_sent_value: compiler_options.no_unchecked_indexed_access == Tristate::True,
++        stable_field_proof: None,
+     });
+     c.undefined_symbol = c.new_symbol(SymbolFlags::Property, "undefined");
+     c.arguments_symbol = c.new_symbol(SymbolFlags::Property, "arguments");
+@@ -2767,6 +2771,7 @@
+         type_node_instance: Vec::new(),
+         absent_number_index: base.absent_number_index,
+         absent_sent_value: base.absent_sent_value,
++        stable_field_proof: base.stable_field_proof,
+         });
+         c.name_resolver = c.create_name_resolver();
+         c.name_resolver_for_suggestion = c.create_name_resolver_for_suggestion();
+--- a/crates/tsrs_checker/src/checker_04.rs
++++ b/crates/tsrs_checker/src/checker_04.rs
+@@ -3374,8 +3374,9 @@
+     }
+ 
+     /// The result of a library regular expression method whose pattern, written there or held by
+-    /// an unannotated `const` or private `readonly` field, lets no capturing group be left out of a
+-    /// match: the library types its entries `string | undefined` for the other patterns.
++    /// an unannotated `const` or a field whose shared stability proof holds, lets no capturing
++    /// group be left out of a match: the library types its entries `string | undefined` for the
++    /// other patterns.
+     fn total_pattern_result(
+         &mut self,
+         node: P<Node>,
+@@ -3502,9 +3503,9 @@
+         ))
+     }
+ 
+-    /// The pattern that `expression` writes, or that the unannotated `const` or private
+-    /// `readonly` field it names was given: a literal, or the text given to the library `RegExp`
+-    /// constructor, for which the flag is set.
++    /// The pattern that `expression` writes, or that the unannotated `const` or stable field it
++    /// names was given: a literal, or the text given to the library `RegExp` constructor, for
++    /// which the flag is set.
+     fn written_pattern(&mut self, expression: P<Node>) -> Option<(P<Node>, bool, Option<P<Node>>)> {
+         let expression = skip_parentheses(expression);
+         let symbol = if expression.kind() == Kind::Identifier {
+@@ -3523,22 +3524,17 @@
+             symbol
+         };
+         let declaration = symbol.value_declaration()?;
+-        // Why a private field of a class with no constructor and no static block: no override,
+-        // mutable alias or later assignment can give it another pattern.
+-        let constant = is_variable_declaration(declaration) && is_var_const(declaration)
+-            || is_property_declaration(declaration)
+-                && has_syntactic_modifier(declaration, ModifierFlags::Readonly)
+-                && (has_syntactic_modifier(declaration, ModifierFlags::Private)
+-                    || declaration
+-                        .name()
+-                        .is_some_and(|name| name.kind() == Kind::PrivateIdentifier))
+-                && !declaration.parent()?.members().iter().any(|member| {
+-                    matches!(
+-                        member.kind(),
+-                        Kind::Constructor | Kind::ClassStaticBlockDeclaration
+-                    )
+-                });
+-        if !constant || declaration.type_node().is_some() {
++        // The compiler supplies the one proof of an actual declaration's writes, initialization
++        // and exposure; this checker does not keep a syntax-shaped copy of that proof.
++        let stable_field = self.stable_field_proof;
++        let constant = if is_variable_declaration(declaration) {
++            is_var_const(declaration) && declaration.type_node().is_none()
++        } else if is_property_declaration(declaration) {
++            stable_field.is_some_and(|proof| proof(self, declaration))
++        } else {
++            false
++        };
++        if !constant {
+             return None;
+         }
+         Some(self.constructed_from(skip_parentheses(declaration.initializer()?)))
+--- a/crates/tsrs_compiler/src/program.rs
++++ b/crates/tsrs_compiler/src/program.rs
+@@ -109,6 +109,8 @@
+     /// one after another, most of a few hundred files, and waking every worker for each small round cost more than
+     /// it gained.
+     pub size_load_pool: bool,
++    /// Compiler-supplied proof of a stable initialized private field declaration.
++    pub stable_field_proof: Option<fn(&mut tsrs_checker::Checker, P<tsrs_ast::Node>) -> bool>,
+ }
+ 
+ impl ProgramOptions {
+@@ -135,6 +137,7 @@
+             build_checkers: false,
+             work_stealing: true,
+             size_load_pool: false,
++            stable_field_proof: None,
+         }
+     }
+ 
+@@ -167,6 +170,7 @@
+             build_checkers: false,
+             work_stealing: true,
+             size_load_pool: config.size_load_pool,
++            stable_field_proof: config.stable_field_proof,
+         }
+     }
+ 
+@@ -181,6 +185,7 @@
+             regions: self.regions.clone(),
+             borrow_import_names: self.borrow_import_names && self.regions.is_none(),
+             size_load_pool: self.size_load_pool,
++            stable_field_proof: self.stable_field_proof,
+         }
+     }
+ }
+@@ -196,6 +201,7 @@
+     pub(crate) regions: Option<std::sync::Arc<crate::programregions::ProgramRegions>>,
+     pub(crate) size_load_pool: bool,
+     pub(crate) borrow_import_names: bool,
++    pub(crate) stable_field_proof: Option<fn(&mut tsrs_checker::Checker, P<tsrs_ast::Node>) -> bool>,
+ }
+ 
+ impl ProgramConfig {
+@@ -321,6 +327,10 @@
+ }
+ 
+ impl Program {
++    pub fn stable_field_proof(&self) -> Option<fn(&mut tsrs_checker::Checker, P<tsrs_ast::Node>) -> bool> {
++        self.opts.stable_field_proof
++    }
++
+     pub fn uses_canonical_diagnostics(&self) -> bool {
+         self.canonical_diagnostics
+             && !tsrs_core::compat::go_compatible_history()
+--- a/crates/tsrs_compiler/src/checkerpool.rs
++++ b/crates/tsrs_compiler/src/checkerpool.rs
+@@ -11,7 +11,9 @@
+ pub use tsrs_checker::{Checker, Context};
+ 
+ fn new_checker(program: &'static Program) -> Box<Checker> {
+-    tsrs_checker::new_checker(program)
++    let mut checker = tsrs_checker::new_checker(program);
++    checker.stable_field_proof = program.opts.stable_field_proof;
++    checker
+ }
+ 
+ // checkerpool.go:24
+--- a/crates/tsrs_compiler/src/sharedgraph.rs
++++ b/crates/tsrs_compiler/src/sharedgraph.rs
+@@ -142,6 +142,7 @@
+             let region = tsrs_core::arena::Region::new_scratch(32 << 20);
+             let scope = region.enter();
+             let mut c = tsrs_checker::new_checker(program);
++            c.stable_field_proof = program.opts.stable_field_proof;
+             c.seed_mode = true;
+             tsrs_core::sharedgraph::enter_overlay(&c.overlay);
+             let ctx = tsrs_checker::Context::background();
+--- a/crates/tsrs_checker/src/checker_08.rs
++++ b/crates/tsrs_checker/src/checker_08.rs
+@@ -3084,2 +3084,28 @@
+     /// for a value symbol (the fast path at its top) or a mapped type's property; None otherwise.
++    pub fn cached_type_of_value_symbol_exported(&self, symbol: P<Symbol>) -> Option<P<Type>> {
++        self.cached_type_of_value_symbol(symbol)
++    }
++
++    /// The type a declaration will give its symbol, for a proof query made while the checker is
++    /// still typing that declaration. Loop variables and binding elements take their type from
++    /// the loop or pattern rather than an initializer of their own; other declarations are read
++    /// from their annotation or initializer by the caller so that no symbol type is resolved or
++    /// cached here.
++    pub fn declaration_type_for_inverted_query(&mut self, declaration: P<Node>) -> Option<P<Type>> {
++        if ast::is_binding_element(declaration) {
++            return self.get_type_for_binding_element(declaration);
++        }
++        if declaration.kind() == Kind::VariableDeclaration {
++            let owner = declaration.parent().and_then(|list| list.parent())?;
++            if matches!(owner.kind(), Kind::ForInStatement | Kind::ForOfStatement) {
++                return self.get_type_for_variable_like_declaration(
++                    declaration,
++                    true, /*includeOptionality*/
++                    CheckMode::Normal,
++                );
++            }
++        }
++        None
++    }
++
+     pub(crate) fn cached_type_of_value_symbol(&self, symbol: P<Symbol>) -> Option<P<Type>> {

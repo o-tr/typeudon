@@ -1,0 +1,14 @@
+[package]
+name = "typeudon-fold-externs"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+rust-version = "1.100"
+
+[dependencies]
+typeudon-fold-core = { workspace = true }
+typeudon-fold-vm = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,384 @@
+diff --git a/crates/tsrs_ast/src/flow.rs b/crates/tsrs_ast/src/flow.rs
+index aa395e03..e50f4c03 100644
+--- a/crates/tsrs_ast/src/flow.rs
++++ b/crates/tsrs_ast/src/flow.rs
+@@ -25,6 +25,8 @@ bitflags! {
+         const Shared = 1 << 12; // Referenced as antecedent more than once
+         const Label = Self::BranchLabel.bits() | Self::LoopLabel.bits();
+         const Condition = Self::TrueCondition.bits() | Self::FalseCondition.bits();
++        /// The label before a finally block, whose antecedents a `ReduceLabel` replaces (typeudon patch).
++        const FinallyLabel = 1 << 13;
+     }
+ }
+ 
+diff --git a/crates/tsrs_binder/src/binder.rs b/crates/tsrs_binder/src/binder.rs
+index 3b5a7ffb..b71e6d2c 100644
+--- a/crates/tsrs_binder/src/binder.rs
++++ b/crates/tsrs_binder/src/binder.rs
+@@ -3109,6 +3109,7 @@ impl Binder {
+             // set of antecedents for the pre-finally label. As control flow analysis passes by a ReduceLabel
+             // node, the pre-finally label is temporarily switched to the reduced antecedent set.
+             let finally_label = self.create_branch_label();
++            finally_label.flags.set(finally_label.flags.get() | FlowFlags::FinallyLabel);
+             let rest =
+                 Self::combine_flow_lists(exception_label.antecedents(), return_label.antecedents());
+             let combined = Self::combine_flow_lists(normal_exit_label.antecedents(), rest);
+diff --git a/crates/tsrs_checker/src/checker.rs b/crates/tsrs_checker/src/checker.rs
+index 3f1a1e26..71483763 100644
+--- a/crates/tsrs_checker/src/checker.rs
++++ b/crates/tsrs_checker/src/checker.rs
+@@ -1529,6 +1529,8 @@ pub struct Checker {
+     pub(crate) last_flow_node: Option<P<FlowNode>>,
+     pub(crate) last_flow_node_reachable: bool,
+     pub(crate) flow_node_reachable: FxHashMap<P<FlowNode>, bool>,
++    /// Reachability that holds under every set of reduced labels (typeudon patch).
++    pub(crate) flow_node_reachable_anywhere: FxHashMap<P<FlowNode>, bool>,
+     pub(crate) flow_node_post_super: FxHashMap<P<FlowNode>, bool>,
+     pub(crate) renamed_binding_elements_in_types: Vec<P<Node>>,
+     pub(crate) contextual_infos: Vec<ContextualInfo>,
+@@ -2038,6 +2040,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
+         last_flow_node: None,
+         last_flow_node_reachable: false,
+         flow_node_reachable: FxHashMap::default(),
++        flow_node_reachable_anywhere: FxHashMap::default(),
+         flow_node_post_super: FxHashMap::default(),
+         renamed_binding_elements_in_types: Vec::new(),
+         contextual_infos: Vec::new(),
+@@ -2617,6 +2620,7 @@ impl Checker {
+             last_flow_node: None,
+             last_flow_node_reachable: false,
+             flow_node_reachable: FxHashMap::default(),
++            flow_node_reachable_anywhere: FxHashMap::default(),
+             flow_node_post_super: FxHashMap::default(),
+             renamed_binding_elements_in_types: Vec::new(),
+             contextual_infos: Vec::new(),
+diff --git a/crates/tsrs_checker/src/flow.rs b/crates/tsrs_checker/src/flow.rs
+index f9a80649..aadc6e13 100644
+--- a/crates/tsrs_checker/src/flow.rs
++++ b/crates/tsrs_checker/src/flow.rs
+@@ -1,5 +1,5 @@
+ use crate::flowmemo::{
+-    FLAG_COUNT_RESET, FLAG_EFFECTS, FLAG_TYPE_CACHE, FLOW_DEPTH_LIMIT, FlowMemoMode, FrameTaint,
++    FLAG_COUNT_RESET, FLAG_EFFECTS, FLAG_REDUCED_VALUE, FLAG_TYPE_CACHE, FLOW_DEPTH_LIMIT, FlowMemoMode, FrameTaint,
+     MemoHit, ShadowHit, UNTAINTED,
+ };
+ use crate::*;
+@@ -88,6 +88,7 @@ impl Checker {
+         f.depth.set(0);
+         f.shared_flow_start.set(0);
+         f.reduce_labels.borrow_mut().clear();
++        f.reduce_serials.borrow_mut().clear();
+         f.memo_key_state.set(0);
+         f.memo_used.set(false);
+         f.memo_aborted.set(false);
+@@ -349,10 +350,7 @@ impl Checker {
+         let entry_depth = f.depth.get();
+         let tracked = f.memo_key_state.get() == 2;
+         let frame = tracked.then(|| self.flow_frame_begin());
+-        let memo = (tracked
+-            && self.inline_level == 0
+-            && !self.flow_analysis_disabled
+-            && f.reduce_depth.get() == 0)
++        let memo = (tracked && self.inline_level == 0 && !self.flow_analysis_disabled)
+             .then(|| FrameMemo {
+                 key: f.memo_key.get(),
+                 checkpoints: self.flow_memo.checkpoints.len() as u32,
+@@ -405,13 +403,6 @@ impl Checker {
+                         return shared.flow_type;
+                     }
+                 }
+-                if f.reduce_depth.get() != 0 && f.memo_used.get() {
+-                    // Go may have visited this node before the reduce label, inside a sub-graph that this walk took
+-                    // from the memo. Go then reuses the type it got without the reduced antecedents, so walk again
+-                    // without the memo, as at the depth limit.
+-                    f.memo_aborted.set(true);
+-                    break flow_type_of(self.error_type);
+-                }
+                 shared_flow = Some(flow);
+             }
+             if let Some(memo) = memo
+@@ -460,15 +451,12 @@ impl Checker {
+             self.flow_memo.raise_height(hit.height);
+             self.flow_memo.add_flags(hit.flags());
+         }
+-        let (mut taint, height) = self.flow_frame_end(frame);
++        let (taint, height) = self.flow_frame_end(frame);
+         if let Some(shared_flow) = shared_flow {
+-            if f.reduce_depth.get() != 0 {
+-                // The type holds only under the reduce labels above, but the rest of the walk reuses it without them.
+-                taint.transient = 0;
+-            }
+             // Record visited node and the associated type in the cache.
+             if taint.transient != UNTAINTED {
+                 f.impure_shared.set(f.impure_shared.get() + 1);
++                self.flow_memo.add_flags(FLAG_REDUCED_VALUE);
+             }
+             self.shared_flows.push(SharedFlow {
+                 flow: shared_flow,
+@@ -517,6 +505,9 @@ impl Checker {
+         } else if flags.intersects(FlowFlags::SwitchClause) {
+             t = self.get_type_at_switch_clause(f, flow);
+         } else if flags.intersects(FlowFlags::BranchLabel) {
++            if flags.intersects(FlowFlags::FinallyLabel) {
++                self.flow_memo_taint_finally(f, flow);
++            }
+             let antecedents = if f.reduce_depth.get() == 0 {
+                 flow.antecedents().unwrap()
+             } else {
+@@ -538,16 +529,17 @@ impl Checker {
+                 return FlowStep::Next(flow.antecedent().unwrap());
+             }
+         } else if flags.intersects(FlowFlags::ReduceLabel) {
+-            // Flow memo: the antecedents of a branch label below depend on the reduce labels above it, which the
+-            // memo key does not have; and Go's sharedFlows keep what a shared node got under a reduce label for the
+-            // rest of the walk.
+-            self.flow_memo.taint(0);
++            // Flow memo: the frames begun from here on take later serials, so a read of the label this replaces
++            // taints them and not the frames that reached this node (flow_memo_taint_finally).
+             self.shared_track.events |= 16; // sharedresults.rs
++            let serial = self.flow_memo.next_serial();
++            f.reduce_serials.borrow_mut().push(serial);
+             f.reduce_labels.borrow_mut().push(flow.node().unwrap().as_flow_reduce_label_data_p());
+             f.reduce_depth.set(f.reduce_depth.get() + 1);
+             t = self.get_type_at_flow_node(f, flow.antecedent().unwrap());
+             f.reduce_depth.set(f.reduce_depth.get() - 1);
+             f.reduce_labels.borrow_mut().pop();
++            f.reduce_serials.borrow_mut().pop();
+         } else if flags.intersects(FlowFlags::Start) {
+             // Check if we should continue with the control flow of the containing function.
+             let container = flow.node();
+@@ -572,6 +564,17 @@ impl Checker {
+         FlowStep::Done(t)
+     }
+ 
++    /// The antecedents of a finally label are those of the innermost `ReduceLabel` above it that names it, which
++    /// the memo key does not have. So the frames that read them after that node was passed are transient: nothing
++    /// is kept of them. The frames that reached the node itself, and those below the label, read the same in any
++    /// walk. With no such node the read comes from inside the finally block, and nothing from there up is kept
++    /// (typeudon patch).
++    fn flow_memo_taint_finally(&mut self, f: P<FlowState>, flow: P<FlowNode>) {
++        let pushed = f.reduce_labels.borrow().iter().rposition(|data| data.target == flow);
++        let source = pushed.map_or(0, |index| f.reduce_serials.borrow()[index]);
++        self.flow_memo.taint(source);
++    }
++
+     /// Whether to ask the memo before the handler of this node, and its answer (with whether the node ends the
+     /// iteration). A frame asks at its first node, at a node that ends its iteration (a condition, a switch clause,
+     /// a label with more than one antecedent), and at checkpoints: about one in four of the nodes it iterates past,
+@@ -595,6 +598,12 @@ impl Checker {
+             }
+             self.flow_memo.checkpoints.push(flow);
+         }
++        // A frame answered before its iteration ends records nothing in `sharedFlows`. That changes nothing for a
++        // value that every later visit would compute again, but once the frame has consumed a transient value the
++        // walk reuses recorded values where new ones could differ.
++        if !ends_iteration && self.flow_memo.tainted() {
++            return None;
++        }
+         let hit = self.flow_memo_lookup(f, flow, key, entry_depth)?;
+         if self.flow_memo.mode == FlowMemoMode::Shadow {
+             let shadow_hit = self.flow_memo.shadow_hit(flow, key, hit);
+@@ -634,7 +643,7 @@ impl Checker {
+         hit: Option<MemoHit>,
+     ) -> bool {
+         taint.is_pure()
+-            && taint.flags & FLAG_EFFECTS == 0
++            && taint.flags & (FLAG_EFFECTS | FLAG_REDUCED_VALUE) == 0
+             && !t.incomplete
+             && !self.flow_analysis_disabled
+             // A short iteration ending without recursion costs less to walk again than to keep.
+@@ -771,6 +780,14 @@ struct ReachabilityWalk {
+     shared_visits: u32,
+     /// By node and the reduce labels that still apply there.
+     unreachable: FxHashSet<(P<FlowNode>, Vec<P<FlowReduceLabelData>>)>,
++    /// The number of reduce labels pushed so far, and the number each one on the stack was pushed
++    /// as. The stack drops passed targets, so positions in it do not say what was pushed below a
++    /// node (typeudon patch).
++    pushes: u32,
++    pushed_as: FxHashMap<P<FlowReduceLabelData>, u32>,
++    /// The least push number of a label that a finally label was read through, 0 for a read with
++    /// none; `u32::MAX` with no read (typeudon patch).
++    floor: u32,
+ }
+ 
+ impl ReachabilityWalk {
+@@ -2671,6 +2688,9 @@ impl Checker {
+         if first_antecedent_type.incomplete {
+             return self.new_flow_type(result, true /*incomplete*/);
+         }
++        if !f.reduce_labels.borrow().is_empty() {
++            self.flow_memo.add_flags(FLAG_REDUCED_VALUE);
++        }
+         self.flow_loop_cache.insert(key, result);
+         flow_type_of(result)
+     }
+@@ -4528,7 +4548,7 @@ impl Checker {
+ 
+     // flow.go:2513
+     pub(crate) fn is_reachable_flow_node(&mut self, flow: P<FlowNode>) -> bool {
+-        let mut walk = ReachabilityWalk::default();
++        let mut walk = ReachabilityWalk { floor: u32::MAX, ..Default::default() };
+         let result =
+             self.is_reachable_flow_node_worker(&mut walk, flow, false /*noCacheCheck*/, None);
+         self.last_flow_node = Some(flow);
+@@ -4550,39 +4570,14 @@ impl Checker {
+         let mut no_cache_check = no_cache_check;
+         loop {
+             if Some(flow) == self.last_flow_node {
++                // What it read is unknown, so nothing above it counts as independent of the labels.
++                walk.floor = 0;
+                 return self.last_flow_node_reachable;
+             }
+             let flags = flow.flags();
+             if flags.intersects(FlowFlags::Shared) {
+                 if !no_cache_check {
+-                    if let Some(labels) = reduce_labels {
+-                        if walk.keeps_unreachable() {
+-                            let key = (flow, labels.to_vec());
+-                            if walk.unreachable.contains(&key) {
+-                                return false;
+-                            }
+-                            let reachable = self.is_reachable_flow_node_worker(
+-                                walk,
+-                                flow,
+-                                true, /*noCacheCheck*/
+-                                reduce_labels,
+-                            );
+-                            if !reachable {
+-                                walk.unreachable.insert(key);
+-                            }
+-                            return reachable;
+-                        }
+-                    } else {
+-                        if let Some(&reachable) = self.flow_node_reachable.get(&flow) {
+-                            return reachable;
+-                        }
+-                        let reachable = self.is_reachable_flow_node_worker(
+-                            walk, flow, true, /*noCacheCheck*/
+-                            None,
+-                        );
+-                        self.flow_node_reachable.insert(flow, reachable);
+-                        return reachable;
+-                    }
++                    return self.is_reachable_shared_flow_node(walk, flow, reduce_labels);
+                 }
+                 no_cache_check = false;
+             }
+@@ -4618,6 +4613,10 @@ impl Checker {
+             } else if flags.intersects(FlowFlags::BranchLabel) {
+                 // A branching point is reachable if any branch is reachable.
+                 let labels = reduce_labels.unwrap_or_default();
++                if flags.intersects(FlowFlags::FinallyLabel) {
++                    let pushed = labels.iter().rev().find(|data| data.target == flow);
++                    walk.floor = walk.floor.min(pushed.map_or(0, |data| walk.pushed_as[data]));
++                }
+                 let mut next = get_branch_label_antecedents(flow, labels);
+                 let remaining: Vec<_>;
+                 let reduce_labels = if labels.iter().any(|data| data.target == flow) {
+@@ -4658,7 +4657,10 @@ impl Checker {
+                 // Cache is unreliable once we start adjusting labels
+                 self.last_flow_node = None;
+                 let mut labels = reduce_labels.unwrap_or_default().to_vec();
+-                labels.push(flow.node().unwrap().as_flow_reduce_label_data_p());
++                let data = flow.node().unwrap().as_flow_reduce_label_data_p();
++                walk.pushes += 1;
++                walk.pushed_as.insert(data, walk.pushes);
++                labels.push(data);
+                 return self.is_reachable_flow_node_worker(
+                     walk,
+                     flow.antecedent().unwrap(),
+@@ -4671,6 +4673,54 @@ impl Checker {
+         }
+     }
+ 
++    /// A shared node's reachability. An answer that read no finally label through a `ReduceLabel`
++    /// above the node, nor one without any, holds under every set of labels, so it is kept and used
++    /// while labels are reduced too: without it every walk past a try/finally statement went through
++    /// all the earlier ones again. `flow_node_reachable` stays Go's, used with no label reduced
++    /// (typeudon patch).
++    fn is_reachable_shared_flow_node(
++        &mut self,
++        walk: &mut ReachabilityWalk,
++        flow: P<FlowNode>,
++        reduce_labels: Option<&[P<FlowReduceLabelData>]>,
++    ) -> bool {
++        if reduce_labels.is_none() {
++            if let Some(&reachable) = self.flow_node_reachable.get(&flow) {
++                if !self.flow_node_reachable_anywhere.contains_key(&flow) {
++                    walk.floor = 0;
++                }
++                return reachable;
++            }
++        } else if let Some(&reachable) = self.flow_node_reachable_anywhere.get(&flow) {
++            return reachable;
++        }
++        let key = match reduce_labels {
++            Some(labels) if walk.keeps_unreachable() => Some((flow, labels.to_vec())),
++            _ => None,
++        };
++        if key.as_ref().is_some_and(|key| walk.unreachable.contains(key)) {
++            walk.floor = 0;
++            return false;
++        }
++        let pushes = walk.pushes;
++        let outer = std::mem::replace(&mut walk.floor, u32::MAX);
++        let reachable = self.is_reachable_flow_node_worker(
++            walk, flow, true, /*noCacheCheck*/
++            reduce_labels,
++        );
++        let floor = walk.floor;
++        walk.floor = outer.min(floor);
++        if reduce_labels.is_none() {
++            self.flow_node_reachable.insert(flow, reachable);
++        } else if !reachable && let Some(key) = key {
++            walk.unreachable.insert(key);
++        }
++        if floor > pushes {
++            self.flow_node_reachable_anywhere.insert(flow, reachable);
++        }
++        reachable
++    }
++
+     // flow.go:2589
+     fn is_false_expression(expr: P<Node>) -> bool {
+         let node = ast::skip_parentheses(expr);
+diff --git a/crates/tsrs_checker/src/flow_types.rs b/crates/tsrs_checker/src/flow_types.rs
+index 6de2ae7c..bf4058fe 100644
+--- a/crates/tsrs_checker/src/flow_types.rs
++++ b/crates/tsrs_checker/src/flow_types.rs
+@@ -33,6 +33,8 @@ pub struct FlowState {
+     pub(crate) depth: Cell<u32>,
+     pub(crate) shared_flow_start: Cell<usize>,
+     pub(crate) reduce_labels: RefCell<Vec<P<ast::FlowReduceLabelData>>>,
++    /// The flow memo serial taken at each push of `reduce_labels` (typeudon patch).
++    pub(crate) reduce_serials: RefCell<Vec<u32>>,
+     pub(crate) next: Cell<Option<P<FlowState>>>,
+     // Flow memo (flowmemo.rs), per walk.
+     /// The memo key; `memo_key_state` is 0 before it is computed, 1 if the reference has none, 2 if `memo_key` is it.
+diff --git a/crates/tsrs_checker/src/flowmemo.rs b/crates/tsrs_checker/src/flowmemo.rs
+index 7dba9b87..4d21ef10 100644
+--- a/crates/tsrs_checker/src/flowmemo.rs
++++ b/crates/tsrs_checker/src/flowmemo.rs
+@@ -39,6 +39,10 @@ pub(crate) const FLAG_TYPE_CACHE: u8 = 2;
+ /// The frame may have reset the instantiation count (`checkExpression`): a later walk of it leaves the count where
+ /// this one did only if the count is already 0.
+ pub(crate) const FLAG_COUNT_RESET: u8 = 4;
++/// The frame left in `sharedFlows` or the loop cache a value that later walks of those nodes reuse though a new one
++/// could differ: one found under a reduce label, or any other transient one. A memo answer for the frame would leave
++/// it out, so none is kept (typeudon patch).
++pub(crate) const FLAG_REDUCED_VALUE: u8 = 8;
+ 
+ #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+ pub enum FlowMemoMode {
+@@ -183,6 +187,11 @@ impl FlowMemo {
+         self.serial
+     }
+ 
++    /// Whether the innermost frame has consumed anything transient so far (typeudon patch).
++    pub(crate) fn tainted(&self) -> bool {
++        self.regs.transient != UNTAINTED
++    }
++
+     pub(crate) fn new() -> FlowMemo {
+         FlowMemo {
+             mode: mode_from_env(),

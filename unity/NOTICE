@@ -1,0 +1,34 @@
+TASM importer (jp.ootr.tasm)
+
+Licensed under the Mozilla Public License 2.0 (see LICENSE).
+
+The importer's MPL-2.0 does not apply to programs compiled by TypeUdon, nor to the files the importer generates into a user's project (the generated stub package and the program assets); the separate MPL output permission is in the NOTICE of the TypeUdon repository and npm package (https://github.com/o-tr/typeudon). The one exception to that exception is the `NOTICE.txt` and any layout adapted from UdonSharp: they stay under UdonSharp's MIT licence.
+
+Permission for generated files. The files that the importer generates into a user's project from its own sources are the stub classes, the program assets, the assembly definition, the `.UdonSharp.asset` that makes the package a U# assembly, and the `package.json` of the generated stub package (`Packages/jp.ootr.tasm.generated`), and the `.meta` files of all of these. The permission reaches only the importer's own sources, as the root NOTICE limits it: where a generated file's layout is adapted from the MIT-licensed UdonSharp code credited below, that adapted layout is under the MIT licence of that code, whose text is below (the importer writes this notice into the generated package as `NOTICE.txt`; whoever distributes those files keeps it with them), and is not affected. They are produced from the user's program and from templates of the importer, and they are meant to be committed with the user's project, so the holder of the project may use, copy, modify and distribute them under terms of their choice, and Sections 3.1 to 3.4 of the Mozilla Public License 2.0 do not apply to them. The importer's own source files, the templates themselves when distributed as themselves, and this package keep the Mozilla Public License 2.0.
+
+VRChat and Udon are names and trademarks of VRChat Inc., Unity is a name and trademark of Unity Technologies, and UdonSharp is the name of a project by its own authors. This package is not affiliated with, endorsed by or sponsored by them, uses the names only to describe the platforms it targets, and distributes no part of the VRChat SDK or of Unity.
+
+The importer follows the Udon Assembly layout of UdonSharp (https://github.com/vrchat-community/UdonSharp, revision aecbdbb7fc52c6f53fec2f4d314f0c11ffddb40c), which is MIT licensed, and adapts small parts of it: the sized heap factory in `Editor/TASM/UdonProgramAssembler.cs`, and in `Editor/TASM/TASMStubWriter.cs` the layout of the generated `.UdonSharp.asset`, of the program assets and of the generated `.meta` files:
+
+MIT License
+
+Copyright (c) 2020-2021 Merlin and UdonSharp Contributors
+Copyright (c) 2022-Present VRChat Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -1,0 +1,490 @@
+diff --git a/crates/tsrs_checker/src/checker.rs b/crates/tsrs_checker/src/checker.rs
+index a8504e8..48bf435 100644
+--- a/crates/tsrs_checker/src/checker.rs
++++ b/crates/tsrs_checker/src/checker.rs
+@@ -293,6 +293,8 @@ pub struct NonExistentPropertyKey {
+ pub struct FlowLoopKey {
+     pub(crate) flow_node: P<FlowNode>,
+     pub(crate) ref_key: CacheHashKey,
++    /// `FlowState::reduce_key` (typeudon patch).
++    pub(crate) reduce_key: u64,
+ }
+ 
+ #[derive(Clone, Debug)]
+@@ -303,6 +305,52 @@ pub struct FlowLoopInfo {
+     pub(crate) serial: u32,
+ }
+ 
++/// typeudon patch: the types of the loop junctions evaluated while an outermost one is in process.
++#[derive(Default)]
++pub(crate) struct FlowLoopPass {
++    pub(crate) pass: u32,
++    pub(crate) ended: FxHashMap<FlowLoopKey, EndedFlowLoop>,
++    /// What this pass read of a junction in process.
++    reads: FxHashMap<FlowLoopKey, P<Type>>,
++    /// Whether something was read that is not the type that the junction ended with.
++    pub(crate) unsettled: bool,
++    /// Whether a type without a declared bound still becomes another nested type.
++    pub(crate) grows: bool,
++}
++
++/// The type of a finished junction, and whether the memo may keep what is computed from it (typeudon patch).
++#[derive(Clone, Copy)]
++pub(crate) struct KeptFlowLoop {
++    pub(crate) t: P<Type>,
++    pub(crate) for_memo: bool,
++}
++
++/// The type a junction ended with, and in which pass.
++#[derive(Clone, Copy)]
++pub(crate) struct EndedFlowLoop {
++    pub(crate) flow_type: FlowType,
++    pub(crate) pass: u32,
++}
++
++impl FlowLoopPass {
++    pub(crate) fn next(&mut self) {
++        self.pass += 1;
++        self.reads.clear();
++        self.unsettled = false;
++    }
++
++    pub(crate) fn read(&mut self, key: FlowLoopKey, t: P<Type>) {
++        self.unsettled |= *self.reads.entry(key).or_insert(t) != t;
++    }
++
++    pub(crate) fn end(&mut self, key: FlowLoopKey, flow_type: FlowType) {
++        let pass = self.pass;
++        self.unsettled |= self.reads.get(&key).is_some_and(|read| Some(*read) != flow_type.t);
++        let before = self.ended.insert(key, EndedFlowLoop { flow_type, pass });
++        self.unsettled |= before.is_some_and(|b| b.pass == pass && b.flow_type.t != flow_type.t);
++    }
++}
++
+ // InferenceFlags
+ 
+ bitflags! {
+@@ -1505,8 +1553,9 @@ pub struct Checker {
+     pub(crate) last_get_combined_modifier_flags_result: ModifierFlags,
+     pub(crate) freeinference_state: Option<P<InferenceState>>,
+     pub(crate) free_flow_state: Option<P<FlowState>>,
+-    pub(crate) flow_loop_cache: FxHashMap<FlowLoopKey, P<Type>>,
++    pub(crate) flow_loop_cache: FxHashMap<FlowLoopKey, KeptFlowLoop>,
+     pub(crate) flow_loop_stack: Vec<FlowLoopInfo>,
++    pub(crate) flow_loop_pass: FlowLoopPass,
+     pub(crate) shared_flows: Vec<SharedFlow>,
+     pub(crate) antecedent_types: Vec<P<Type>>,
+     pub(crate) flow_analysis_disabled: bool,
+@@ -2044,6 +2093,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
+         free_flow_state: None,
+         flow_loop_cache: FxHashMap::default(),
+         flow_loop_stack: Vec::new(),
++        flow_loop_pass: FlowLoopPass::default(),
+         shared_flows: Vec::new(),
+         antecedent_types: Vec::new(),
+         flow_analysis_disabled: false,
+@@ -2633,6 +2683,7 @@ impl Checker {
+             free_flow_state: None,
+             flow_loop_cache: FxHashMap::default(),
+             flow_loop_stack: Vec::new(),
++            flow_loop_pass: FlowLoopPass::default(),
+             shared_flows: Vec::new(),
+             antecedent_types: Vec::new(),
+             flow_analysis_disabled: base.flow_analysis_disabled,
+diff --git a/crates/tsrs_checker/src/checker_04.rs b/crates/tsrs_checker/src/checker_04.rs
+index fbd264e..c67bc1c 100644
+--- a/crates/tsrs_checker/src/checker_04.rs
++++ b/crates/tsrs_checker/src/checker_04.rs
+@@ -1990,11 +1990,14 @@ impl Checker {
+             // analysis because variables may have transient types in indeterminable states. Moving flowLoopStart
+             // to the top of the stack ensures all transient types are computed from a known point.
+             let save_flow_loop_stack = std::mem::take(&mut self.flow_loop_stack);
++            // typeudon patch: the types of the loops in process are left aside with them.
++            let save_flow_loop_pass = std::mem::take(&mut self.flow_loop_pass);
+             let save_flow_type_cache = self.take_flow_type_cache();
+             let t = self.check_expression_ex(node, check_mode);
+             links.resolved_type.set(Some(t));
+             self.restore_flow_type_cache(save_flow_type_cache);
+             self.flow_loop_stack = save_flow_loop_stack;
++            self.flow_loop_pass = save_flow_loop_pass;
+         }
+         links.resolved_type.get().unwrap()
+     }
+diff --git a/crates/tsrs_checker/src/flow.rs b/crates/tsrs_checker/src/flow.rs
+index 61bdd89..91b12f8 100644
+--- a/crates/tsrs_checker/src/flow.rs
++++ b/crates/tsrs_checker/src/flow.rs
+@@ -8,6 +8,12 @@ use tsrs_ast::*;
+ use tsrs_core::TextPos;
+ use tsrs_diagnostics as diagnostics;
+ 
++/// After how many passes a loop's types are only added to, after how many a type that a program can nest without
++/// limit may not change any more, and after how many all are given up.
++const FLOW_LOOP_EXACT_PASSES: u32 = 8;
++const FLOW_LOOP_GROWING_PASSES: u32 = 9;
++const FLOW_LOOP_PASSES: u32 = 512;
++
+ // Non-function declarations of flow.go (FlowType, SharedFlow, FlowState, typeofNEFacts,
+ // nonDottedNameCacheKey) are in flow_types.rs.
+ 
+@@ -95,6 +101,7 @@ impl Checker {
+         f.memo_faithful.set(false);
+         f.impure_shared.set(0);
+         f.reduce_depth.set(0);
++        f.reduce_key.set(0);
+         f.next.set(self.free_flow_state);
+         self.free_flow_state = Some(f);
+     }
+@@ -381,7 +388,9 @@ impl Checker {
+                 // the same getFlowTypeOfReference invocation. A node is considered shared when it is the
+                 // antecedent of more than one node.
+                 for i in f.shared_flow_start.get()..self.shared_flows.len() {
+-                    if self.shared_flows[i].flow == flow {
++                    if self.shared_flows[i].flow == flow
++                        && self.shared_flows[i].reduce_key == f.reduce_key.get()
++                    {
+                         let shared = self.shared_flows[i];
+                         f.depth.set(entry_depth);
+                         if let Some(frame) = frame {
+@@ -429,6 +438,7 @@ impl Checker {
+                 self.shared_flows.push(SharedFlow {
+                     flow: shared_flow,
+                     flow_type: t,
++                    reduce_key: f.reduce_key.get(),
+                     transient: UNTAINTED,
+                     reference: UNTAINTED,
+                     height: 0,
+@@ -461,6 +471,7 @@ impl Checker {
+             self.shared_flows.push(SharedFlow {
+                 flow: shared_flow,
+                 flow_type: t,
++                reduce_key: f.reduce_key.get(),
+                 transient: taint.transient,
+                 reference: taint.reference,
+                 height,
+@@ -507,6 +518,10 @@ impl Checker {
+         } else if flags.intersects(FlowFlags::BranchLabel) {
+             if flags.intersects(FlowFlags::FinallyLabel) {
+                 self.flow_memo_taint_finally(f, flow);
++                let pushed = f.reduce_labels.borrow().iter().rposition(|data| data.target == flow);
++                if let Some(index) = pushed {
++                    return FlowStep::Done(self.get_type_at_reduced_finally_label(f, flow, index));
++                }
+             }
+             let antecedents = if f.reduce_depth.get() == 0 {
+                 flow.antecedents().unwrap()
+@@ -536,10 +551,12 @@ impl Checker {
+             f.reduce_serials.borrow_mut().push(serial);
+             f.reduce_labels.borrow_mut().push(flow.node().unwrap().as_flow_reduce_label_data_p());
+             f.reduce_depth.set(f.reduce_depth.get() + 1);
++            f.reduce_key.set(reduce_key(&f.reduce_labels.borrow()));
+             t = self.get_type_at_flow_node(f, flow.antecedent().unwrap());
+             f.reduce_depth.set(f.reduce_depth.get() - 1);
+             f.reduce_labels.borrow_mut().pop();
+             f.reduce_serials.borrow_mut().pop();
++            f.reduce_key.set(reduce_key(&f.reduce_labels.borrow()));
+         } else if flags.intersects(FlowFlags::Start) {
+             // Check if we should continue with the control flow of the containing function.
+             let container = flow.node();
+@@ -575,6 +592,32 @@ impl Checker {
+         self.flow_memo.taint(source);
+     }
+ 
++    /// A finally label under the reduce label at `index` (typeudon patch). The reduce label says nothing about what
++    /// comes before the `try`, and a loop that leads back to the finally block passes another one. So it is not in
++    /// force any more from here on, and what is found there is the same as without it.
++    fn get_type_at_reduced_finally_label(
++        &mut self,
++        f: P<FlowState>,
++        flow: P<FlowNode>,
++        index: usize,
++    ) -> FlowType {
++        let data = f.reduce_labels.borrow_mut().remove(index);
++        let serial = f.reduce_serials.borrow_mut().remove(index);
++        let key = f.reduce_key.replace(reduce_key(&f.reduce_labels.borrow()));
++        f.reduce_depth.set(f.reduce_depth.get() - 1);
++        let antecedents = data.antecedents.unwrap();
++        let t = if antecedents.next.get().is_none() {
++            self.get_type_at_flow_node(f, antecedents.flow)
++        } else {
++            self.get_type_at_flow_branch_label(f, flow, antecedents)
++        };
++        f.reduce_depth.set(f.reduce_depth.get() + 1);
++        f.reduce_key.set(key);
++        f.reduce_labels.borrow_mut().insert(index, data);
++        f.reduce_serials.borrow_mut().insert(index, serial);
++        t
++    }
++
+     /// Whether to ask the memo before the handler of this node, and its answer (with whether the node ends the
+     /// iteration). A frame asks at its first node, at a node that ends its iteration (a condition, a switch clause,
+     /// a label with more than one antecedent), and at checkpoints: about one in four of the nodes it iterates past,
+@@ -800,6 +843,14 @@ impl ReachabilityWalk {
+     }
+ }
+ 
++/// Identifies the reduce labels in force: a type found under one is no answer without it (typeudon patch).
++fn reduce_key(reduce_labels: &[P<ast::FlowReduceLabelData>]) -> u64 {
++    reduce_labels.iter().fold(0, |key, data| {
++        let mixed = (key.rotate_left(23) ^ data.to_bits() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
++        (mixed ^ mixed >> 32) | 1
++    })
++}
++
+ // flow.go:208
+ fn get_branch_label_antecedents(
+     flow: P<FlowNode>,
+@@ -2674,7 +2725,10 @@ impl Checker {
+         result
+     }
+ 
+-    // flow.go:1325
++    // flow.go:1325. typeudon patch: Go computes the back edges once and keeps the type of every loop
++    // junction it finishes, also of one that read the types found so far for a junction still in
++    // process. Those miss what a later step assigns. Here the outermost junction in process repeats
++    // its back edges until every junction reads the types it ends with, and only then keeps them.
+     fn get_type_at_flow_loop_label(&mut self, f: P<FlowState>, flow: P<FlowNode>) -> FlowType {
+         if f.ref_key.get().is_zero() {
+             let ref_key = self.get_flow_reference_key(f);
+@@ -2684,14 +2738,18 @@ impl Checker {
+             // No cache key is generated when binding patterns are in unnarrowable situations
+             return flow_type_of(f.declared());
+         }
+-        let key = FlowLoopKey { flow_node: flow, ref_key: f.ref_key.get() };
+-        // If we have previously computed the control flow type for the reference at
+-        // this flow loop junction, return the cached type.
+-        if let Some(&cached) = self.flow_loop_cache.get(&key) {
+-            return flow_type_of(cached);
++        let reduce_key = f.reduce_key.get();
++        let key = FlowLoopKey { flow_node: flow, ref_key: f.ref_key.get(), reduce_key };
++        if let Some(&serial) = f.reduce_serials.borrow().first() {
++            // The memo's key does not say which reduce labels were in force.
++            self.flow_memo.taint(serial);
+         }
+-        // If this flow loop junction and reference are already being processed, return
+-        // the union of the types computed for each branch so far, marked as incomplete.
++        if let Some(known) = self.known_flow_loop_type(key) {
++            return known;
++        }
++        // If this flow loop junction and reference are already being processed, return the type the
++        // last pass ended with, or the union of the types computed for each branch so far, marked as
++        // incomplete.
+         // It is possible to see an empty array in cases where loops are nested and the
+         // back edge of the outer loop reaches an inner loop that is already being analyzed.
+         // In such cases we restart the analysis of the inner loop, which will then see
+@@ -2702,25 +2760,100 @@ impl Checker {
+             .flow_loop_stack
+             .iter()
+             .find(|loop_info| loop_info.key == key && !loop_info.types.is_empty())
+-            .map(|loop_info| (loop_info.types.clone(), loop_info.serial));
+-        if let Some((in_process_types, serial)) = in_process {
+-            // Everything computed from these types (every frame younger than the loop's stack entry) is transient.
+-            self.flow_memo.taint(serial);
+-            self.shared_track.events |= 64; // sharedresults.rs
+-            self.shared_track.loop_serial = self.shared_track.loop_serial.min(serial);
+-            let union_type = self.get_union_or_evolving_array_type(
+-                f,
+-                &in_process_types,
+-                UnionReduction::Literal,
+-            );
+-            return self.new_flow_type(union_type, true /*incomplete*/);
++            .map(|loop_info| loop_info.types.clone());
++        if let Some(in_process_types) = in_process {
++            self.taint_flow_loop();
++            let read = match self.flow_loop_pass.ended.get(&key) {
++                Some(ended) => ended.flow_type.t.unwrap(),
++                None => self.get_union_or_evolving_array_type(
++                    f,
++                    &in_process_types,
++                    UnionReduction::Literal,
++                ),
++            };
++            self.flow_loop_pass.read(key, read);
++            return self.new_flow_type(read, true /*incomplete*/);
++        }
++        if !self.flow_loop_stack.is_empty() {
++            let result = self.flow_loop_label_pass(f, key);
++            if !f.memo_aborted.get() {
++                self.taint_flow_loop();
++            }
++            return result;
+         }
++        let shared_flows = self.shared_flows.len();
++        let outer_pass = std::mem::take(&mut self.flow_loop_pass);
++        let result = loop {
++            let result = self.flow_loop_label_pass(f, key);
++            if f.memo_aborted.get() || result.incomplete || self.flow_loop_cache.contains_key(&key) {
++                break result;
++            }
++            if !self.flow_loop_pass.unsettled {
++                let pass = self.flow_loop_pass.pass;
++                // A loop inside a finally block, walked from there, read all ways into it. The memo's key does
++                // not say so, and a frame that takes the kept type does not read the finally label itself.
++                let for_memo = !self.flow_memo.tainted_for_all();
++                for (key, ended) in std::mem::take(&mut self.flow_loop_pass.ended) {
++                    if ended.pass == pass && !ended.flow_type.incomplete {
++                        self.flow_loop_cache.entry(key).or_insert(KeptFlowLoop {
++                            t: ended.flow_type.t.unwrap(),
++                            for_memo,
++                        });
++                    }
++                }
++                break result;
++            }
++            if self.flow_loop_pass.grows || self.flow_loop_pass.pass == FLOW_LOOP_PASSES {
++                // Types that grow with every pass have no last one.
++                self.flow_memo.taint(0);
++                self.shared_track.events |= 8; // sharedresults.rs
++                self.flow_analysis_disabled = true;
++                self.report_flow_control_error(f.ref_node());
++                break flow_type_of(self.error_type);
++            }
++            self.shared_flows.truncate(shared_flows);
++            self.flow_loop_pass.next();
++        };
++        self.flow_loop_pass = outer_pass;
++        result
++    }
++
++    /// The type of a loop junction that is finished: for good, or in this pass of the outermost one in process.
++    fn known_flow_loop_type(&mut self, key: FlowLoopKey) -> Option<FlowType> {
++        if let Some(&cached) = self.flow_loop_cache.get(&key) {
++            // An evaluation that ignores the loops in process finished it meanwhile.
++            if !self.flow_loop_stack.is_empty() {
++                self.flow_loop_pass.end(key, flow_type_of(cached.t));
++            }
++            if !cached.for_memo {
++                self.flow_memo.taint(0);
++            }
++            return Some(flow_type_of(cached.t));
++        }
++        let ended = *self.flow_loop_pass.ended.get(&key)?;
++        if ended.pass != self.flow_loop_pass.pass {
++            return None;
++        }
++        self.taint_flow_loop();
++        Some(ended.flow_type)
++    }
++
++    /// Everything computed from the types of a pass (every frame younger than the outermost loop's stack entry) is
++    /// transient.
++    fn taint_flow_loop(&mut self) {
++        let Some(serial) = self.flow_loop_stack.first().map(|info| info.serial) else { return };
++        self.flow_memo.taint(serial);
++        self.shared_track.events |= 64; // sharedresults.rs
++        self.shared_track.loop_serial = self.shared_track.loop_serial.min(serial);
++    }
++
++    fn flow_loop_label_pass(&mut self, f: P<FlowState>, key: FlowLoopKey) -> FlowType {
+         // Add the flow loop junction and reference to the in-process stack and analyze
+         // each antecedent code path.
+         let mut antecedent_types: Vec<P<Type>> = Vec::with_capacity(4);
+         let mut subtype_reduction = false;
+         let mut first_antecedent_type = FlowType::default();
+-        let mut next = flow.antecedents();
++        let mut next = key.flow_node.antecedents();
+         while let Some(list) = next {
+             next = list.next.get();
+             let flow_type: FlowType;
+@@ -2748,12 +2881,11 @@ impl Checker {
+                 if f.memo_aborted.get() {
+                     return flow_type;
+                 }
+-                // If we see a value appear in the cache it is a sign that control flow analysis
+-                // was restarted and completed by checkExpressionCached. We can simply pick up
+-                // the resulting type and bail out.
+-                if let Some(&cached) = self.flow_loop_cache.get(&key) {
+-                    return flow_type_of(cached);
+-                }
++            }
++            // The junction may have been finished on the way: by an evaluation that ignores the loops in
++            // process, or from an outer loop that reaches it before it is on the stack.
++            if let Some(known) = self.known_flow_loop_type(key) {
++                return known;
+             }
+             let flow_type_t = flow_type.t.unwrap();
+             if !antecedent_types.contains(&flow_type_t) {
+@@ -2772,6 +2904,14 @@ impl Checker {
+                 break;
+             }
+         }
++        if self.flow_loop_pass.pass > FLOW_LOOP_EXACT_PASSES
++            && let Some(ended) = self.flow_loop_pass.ended.get(&key).and_then(|e| e.flow_type.t)
++            && !antecedent_types.contains(&ended)
++        {
++            // Why only now: a type computed from an unfinished one need not be among the final ones, but
++            // passes that replace types could alternate forever.
++            antecedent_types.push(ended);
++        }
+         // The result is incomplete if the first antecedent (the non-looping control flow path)
+         // is incomplete.
+         let result = self.get_union_or_evolving_array_type(
+@@ -2779,14 +2919,26 @@ impl Checker {
+             &antecedent_types,
+             if subtype_reduction { UnionReduction::Subtype } else { UnionReduction::Literal },
+         );
+-        if first_antecedent_type.incomplete {
+-            return self.new_flow_type(result, true /*incomplete*/);
++        let incomplete = first_antecedent_type.incomplete;
++        let flow_type = if incomplete { self.new_flow_type(result, true) } else { flow_type_of(result) };
++        // Why not primitives and literals: a long chain of written literals needs a pass for each of them, while
++        // `k = { rest: k }` or a generic return type makes a new type in every pass, and each costs more than the last
++        // to compare. Literals that a template type makes without end stop at `FLOW_LOOP_PASSES`.
++        self.flow_loop_pass.grows |= self.flow_loop_pass.pass >= FLOW_LOOP_GROWING_PASSES
++            && (f.declared() == self.auto_type || f.declared() == self.auto_array_type)
++            && self.flow_loop_pass.ended.get(&key).is_some_and(|e| e.flow_type.t != Some(result))
++            && self.maybe_type_of_kind(
++                result,
++                TypeFlags::Object | TypeFlags::Intersection | TypeFlags::Instantiable,
++            );
++        self.flow_loop_pass.end(key, flow_type);
++        if incomplete {
++            return flow_type;
+         }
+         if !f.reduce_labels.borrow().is_empty() {
+             self.flow_memo.add_flags(FLAG_REDUCED_VALUE);
+         }
+-        self.flow_loop_cache.insert(key, result);
+-        flow_type_of(result)
++        flow_type
+     }
+ 
+     // flow.go:1404
+diff --git a/crates/tsrs_checker/src/flow_types.rs b/crates/tsrs_checker/src/flow_types.rs
+index bf4058f..6256b41 100644
+--- a/crates/tsrs_checker/src/flow_types.rs
++++ b/crates/tsrs_checker/src/flow_types.rs
+@@ -14,6 +14,8 @@ pub struct FlowType {
+ pub struct SharedFlow {
+     pub(crate) flow: P<FlowNode>,
+     pub(crate) flow_type: FlowType,
++    /// `FlowState::reduce_key` of the visit (typeudon patch).
++    pub(crate) reduce_key: u64,
+     /// Flow memo (flowmemo.rs): the taint sources and flags of the frame that computed the value, and the height of
+     /// the sub-walk it stands for.
+     pub(crate) transient: u32,
+@@ -50,6 +52,8 @@ pub struct FlowState {
+     pub(crate) memo_faithful: Cell<bool>,
+     /// `sharedFlows` entries of this walk whose value is transient.
+     pub(crate) impure_shared: Cell<u32>,
++    /// Which `reduce_labels` are in force, 0 for none (typeudon patch).
++    pub(crate) reduce_key: Cell<u64>,
+     /// `reduce_labels.len()`, kept as a number for the memo's per-frame test.
+     pub(crate) reduce_depth: Cell<u32>,
+ }
+diff --git a/crates/tsrs_checker/src/flowmemo.rs b/crates/tsrs_checker/src/flowmemo.rs
+index 4d21ef1..2340b36 100644
+--- a/crates/tsrs_checker/src/flowmemo.rs
++++ b/crates/tsrs_checker/src/flowmemo.rs
+@@ -192,6 +192,11 @@ impl FlowMemo {
+         self.regs.transient != UNTAINTED
+     }
+ 
++    /// Whether it consumed something that no frame may keep (typeudon patch).
++    pub(crate) fn tainted_for_all(&self) -> bool {
++        self.regs.transient == 0
++    }
++
+     pub(crate) fn new() -> FlowMemo {
+         FlowMemo {
+             mode: mode_from_env(),

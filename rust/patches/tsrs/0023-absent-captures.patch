@@ -1,0 +1,486 @@
+diff --git a/crates/tsrs_checker/src/checker_04.rs b/crates/tsrs_checker/src/checker_04.rs
+index 60dd2f3..df45f1d 100644
+--- a/crates/tsrs_checker/src/checker_04.rs
++++ b/crates/tsrs_checker/src/checker_04.rs
+@@ -1703,8 +1703,9 @@ impl Checker {
+                 return self.get_return_type_of_single_non_generic_signature_of_call_chain(expr);
+             }
+             let func_type = self.check_non_null_expression(expr.expression().unwrap());
+-            return self
++            let return_type = self
+                 .get_return_type_of_single_non_generic_signature(func_type, SignatureKind::Call);
++            return return_type.map(|ty| self.pattern_return_type(expr, func_type, ty));
+         }
+         if is_new_expression(expr) {
+             let func_type = self.check_non_null_expression(expr.expression().unwrap());
+@@ -1750,6 +1751,7 @@ impl Checker {
+         let return_type =
+             self.get_return_type_of_single_non_generic_signature(func_type, SignatureKind::Call);
+         if let Some(return_type) = return_type {
++            let return_type = self.pattern_return_type(expr, func_type, return_type);
+             return Some(self.propagate_optional_type_marker(
+                 return_type,
+                 expr,
+@@ -3245,6 +3247,9 @@ impl Checker {
+             return self.resolve_external_module_type_by_literal(node.arguments()[0]);
+         }
+         let return_type = self.get_return_type_of_signature(signature);
++        if let Some(narrowed) = self.total_pattern_result(node, signature, return_type) {
++            return narrowed;
++        }
+         // Treat any call to the global 'Symbol' function that is part of a const variable or readonly property
+         // as a fresh unique symbol literal type.
+         if return_type.flags().intersects(TypeFlags::ESSymbolLike)
+@@ -3275,6 +3280,189 @@ impl Checker {
+         return_type
+     }
+ 
++    /// `total_pattern_result` where the return type is taken from the signature alone. That
++    /// shortcut stays for these names: without it a call in a loop that feeds its own argument is
++    /// circular.
++    fn pattern_return_type(
++        &mut self,
++        call: P<Node>,
++        func_type: P<Type>,
++        return_type: P<Type>,
++    ) -> P<Type> {
++        if !is_pattern_method_call(call) {
++            return return_type;
++        }
++        self.get_single_signature(func_type, SignatureKind::Call, true /*allowMembers*/)
++            .and_then(|signature| self.total_pattern_result(call, signature, return_type))
++            .unwrap_or(return_type)
++    }
++
++    /// The result of a library regular expression method whose pattern, written there or held by
++    /// an unannotated `const` or private `readonly` field, lets no capturing group be left out of a
++    /// match: the library types its entries `string | undefined` for the other patterns.
++    fn total_pattern_result(
++        &mut self,
++        node: P<Node>,
++        signature: P<Signature>,
++        return_type: P<Type>,
++    ) -> Option<P<Type>> {
++        if !is_call_expression(node) || !is_pattern_method_call(node) {
++            return None;
++        }
++        let method = node.expression()?.name()?.text();
++        let declaration = signature.declaration()?;
++        let owner = declaration.parent()?;
++        let of_library = is_interface_declaration(owner)
++            && owner.name().is_some_and(|name| {
++                name.text() == if method == "exec" { "RegExp" } else { "String" }
++            })
++            && self
++                .program
++                .is_source_file_default_library(&get_source_file_of_node(declaration)?.path());
++        if !of_library {
++            return None;
++        }
++        let pattern = if method == "exec" {
++            node.expression()?.expression()?
++        } else {
++            *node.arguments().first()?
++        };
++        let (pattern, constructed) = self.written_pattern(pattern)?;
++        let total = match pattern.kind() {
++            Kind::RegularExpressionLiteral => {
++                let text = pattern.text();
++                let (body, flags) = text.get(1..)?.rsplit_once('/')?;
++                // With `g`, `match` returns the matched texts and no group.
++                method == "match" && flags.contains('g') || captures_always(body)
++            }
++            // `split` splits at a text itself; the other methods, and `RegExp`, read it as a
++            // pattern.
++            Kind::StringLiteral | Kind::NoSubstitutionTemplateLiteral => {
++                (constructed || method != "split") && captures_always(&pattern.text())
++            }
++            _ => false,
++        };
++        if !total {
++            return None;
++        }
++        Some(self.with_string_captures(return_type))
++    }
++
++    /// The pattern that `expression` writes, or that the unannotated `const` or private
++    /// `readonly` field it names was given: a literal, or the text given to the library `RegExp`
++    /// constructor, for which the flag is set.
++    fn written_pattern(&mut self, expression: P<Node>) -> Option<(P<Node>, bool)> {
++        let expression = skip_parentheses(expression);
++        let symbol = if expression.kind() == Kind::Identifier {
++            self.get_resolved_symbol(expression)
++        } else if is_property_access_expression(expression) {
++            // Checked first: a private name resolves only as part of its access.
++            self.check_expression(expression);
++            self.symbol_node_links.get(expression).resolved_symbol.get()?
++        } else {
++            return Some(self.constructed_from(expression));
++        };
++        // An imported `const` is the one its module declares.
++        let symbol = if symbol.flags().intersects(SymbolFlags::Alias) {
++            self.resolve_alias(symbol)
++        } else {
++            symbol
++        };
++        let declaration = symbol.value_declaration()?;
++        // Why a private field of a class with no constructor and no static block: no override,
++        // mutable alias or later assignment can give it another pattern.
++        let constant = is_variable_declaration(declaration) && is_var_const(declaration)
++            || is_property_declaration(declaration)
++                && has_syntactic_modifier(declaration, ModifierFlags::Readonly)
++                && (has_syntactic_modifier(declaration, ModifierFlags::Private)
++                    || declaration
++                        .name()
++                        .is_some_and(|name| name.kind() == Kind::PrivateIdentifier))
++                && !declaration.parent()?.members().iter().any(|member| {
++                    matches!(
++                        member.kind(),
++                        Kind::Constructor | Kind::ClassStaticBlockDeclaration
++                    )
++                });
++        if !constant || declaration.type_node().is_some() {
++            return None;
++        }
++        Some(self.constructed_from(skip_parentheses(declaration.initializer()?)))
++    }
++
++    /// The literal text that the library `RegExp` is given, else `expression` itself.
++    fn constructed_from(&mut self, expression: P<Node>) -> (P<Node>, bool) {
++        // `RegExp` without `new` compiles a text the same way.
++        if !matches!(expression.kind(), Kind::NewExpression | Kind::CallExpression) {
++            return (expression, false);
++        }
++        let Some(callee) = expression.expression() else {
++            return (expression, false);
++        };
++        if callee.kind() != Kind::Identifier {
++            return (expression, false);
++        }
++        let library = self
++            .get_resolved_symbol(callee)
++            .value_declaration()
++            .filter(|_| &*callee.text() == "RegExp")
++            .and_then(get_source_file_of_node)
++            .is_some_and(|file| self.program.is_source_file_default_library(&file.path()));
++        match expression.arguments().first() {
++            Some(&text)
++                if library
++                    && matches!(
++                        text.kind(),
++                        Kind::StringLiteral | Kind::NoSubstitutionTemplateLiteral
++                    ) =>
++            {
++                (text, true)
++            }
++            _ => (expression, false),
++        }
++    }
++
++    /// `ty` with the captures of each library match array or split result in it typed `string`,
++    /// keeping its other members, such as the `undefined` of an optional chain.
++    fn with_string_captures(&mut self, ty: P<Type>) -> P<Type> {
++        if ty.flags().intersects(TypeFlags::Union) {
++            let members: Vec<P<Type>> = ty
++                .types()
++                .iter()
++                .map(|&member| self.with_string_captures(member))
++                .collect();
++            return self.get_union_type(&members);
++        }
++        if !ty.object_flags().intersects(ObjectFlags::Reference) {
++            return ty;
++        }
++        let Some(name) = ty.symbol().map(|symbol| symbol.name()) else {
++            return ty;
++        };
++        let Some(target) = ty.target() else {
++            return ty;
++        };
++        match &*name {
++            // What `split` returns.
++            "Array" => {
++                let string = self.string_type;
++                self.create_array_type(string)
++            }
++            "RegExpMatchArray" | "RegExpExecArray" => {
++                let string = self.string_type;
++                self.create_type_reference(target, &[string])
++            }
++            "RegExpStringIterator" => {
++                let mut arguments = self.get_type_arguments(ty).to_vec();
++                if let Some(first) = arguments.first_mut() {
++                    *first = self.with_string_captures(*first);
++                }
++                self.create_type_reference(target, &arguments)
++            }
++            _ => ty,
++        }
++    }
++
+     // checker.go:8538
+     pub(crate) fn check_deprecated_signature(&mut self, sig: P<Signature>, node: P<Node>) {
+         if sig.flags().intersects(SignatureFlags::IsSignatureCandidateForOverloadFailure) {
+@@ -3615,3 +3803,86 @@ impl Checker {
+         )
+     }
+ }
++
++fn is_pattern_method_call(node: P<Node>) -> bool {
++    node.expression().is_some_and(|callee| {
++        is_property_access_expression(callee)
++            && callee.name().is_some_and(|name| {
++                matches!(&*name.text(), "exec" | "match" | "matchAll" | "split")
++            })
++    })
++}
++
++/// Whether every capturing group of `pattern` takes part in every match: none sits in a branch of
++/// an alternation, in a negated lookaround, or under a quantifier that allows no iteration. Errs
++/// towards `false`.
++fn captures_always(pattern: &str) -> bool {
++    /// What an open group holds: a capturing group inside it, an alternation, a negation.
++    #[derive(Default)]
++    struct Group {
++        capturing: bool,
++        negated: bool,
++        holds: bool,
++        branches: bool,
++    }
++    let mut chars = pattern.chars();
++    let mut in_class = false;
++    // The whole pattern first, which no parenthesis closes.
++    let mut open = vec![Group::default()];
++    while let Some(c) = chars.next() {
++        match c {
++            '\\' => {
++                chars.next();
++            }
++            ']' => in_class = false,
++            _ if in_class => {}
++            '[' => in_class = true,
++            '|' => {
++                if let Some(group) = open.last_mut() {
++                    group.branches = true;
++                }
++            }
++            '(' => {
++                let mut ahead = chars.clone();
++                let mut group = Group::default();
++                if ahead.next() == Some('?') {
++                    match ahead.next() {
++                        Some('!') => group.negated = true,
++                        Some('<') => match ahead.next() {
++                            Some('!') => group.negated = true,
++                            Some('=') => {}
++                            _ => group.capturing = true,
++                        },
++                        _ => {}
++                    }
++                } else {
++                    group.capturing = true;
++                }
++                open.push(group);
++            }
++            ')' => {
++                let Some(group) = open.pop() else {
++                    return false;
++                };
++                if group.holds && (group.branches || group.negated) {
++                    return false;
++                }
++                let holds = group.holds || group.capturing;
++                let mut ahead = chars.clone();
++                let optional = match ahead.next() {
++                    Some('?' | '*') => true,
++                    Some('{') => ahead.next() == Some('0'),
++                    _ => false,
++                };
++                if holds && optional {
++                    return false;
++                }
++                if let Some(outer) = open.last_mut() {
++                    outer.holds |= holds;
++                }
++            }
++            _ => {}
++        }
++    }
++    matches!(open.as_slice(), [all] if !(all.holds && all.branches))
++}
+diff --git a/crates/tsrs_vfs/libs/lib.es2015.symbol.wellknown.d.ts b/crates/tsrs_vfs/libs/lib.es2015.symbol.wellknown.d.ts
+index c6684a5..add8460 100644
+--- a/crates/tsrs_vfs/libs/lib.es2015.symbol.wellknown.d.ts
++++ b/crates/tsrs_vfs/libs/lib.es2015.symbol.wellknown.d.ts
+@@ -183,7 +183,7 @@ interface RegExp {
+      * that search.
+      * @param string A string to search within.
+      */
+-    [Symbol.match](string: string): RegExpMatchArray | null;
++    [Symbol.match](string: string): RegExpMatchArray<string | undefined> | null;
+ 
+     /**
+      * Replaces text in a string, using this regular expression.
+@@ -222,7 +222,7 @@ interface RegExp {
+      * @param limit if not undefined, the output array is truncated so that it contains no more
+      * than 'limit' elements.
+      */
+-    [Symbol.split](string: string, limit?: number): string[];
++    [Symbol.split](string: string, limit?: number): (string | undefined)[];
+ }
+ 
+ interface RegExpConstructor {
+@@ -235,7 +235,7 @@ interface String {
+      * containing the results of that search, or null if no matches are found.
+      * @param matcher An object that supports being matched against.
+      */
+-    match(matcher: { [Symbol.match](string: string): RegExpMatchArray | null; }): RegExpMatchArray | null;
++    match(matcher: { [Symbol.match](string: string): RegExpMatchArray<string | undefined> | null; }): RegExpMatchArray<string | undefined> | null;
+ 
+     /**
+      * Passes a string and {@linkcode replaceValue} to the `[Symbol.replace]` method on {@linkcode searchValue}. This method is expected to implement its own replacement algorithm.
+@@ -262,7 +262,7 @@ interface String {
+      * @param splitter An object that can split a string.
+      * @param limit A value used to limit the number of elements returned in the array.
+      */
+-    split(splitter: { [Symbol.split](string: string, limit?: number): string[]; }, limit?: number): string[];
++    split(splitter: { [Symbol.split](string: string, limit?: number): (string | undefined)[]; }, limit?: number): (string | undefined)[];
+ }
+ 
+ interface ArrayBuffer {
+diff --git a/crates/tsrs_vfs/libs/lib.es2018.regexp.d.ts b/crates/tsrs_vfs/libs/lib.es2018.regexp.d.ts
+index f1f7fc3..87bfd6f 100644
+--- a/crates/tsrs_vfs/libs/lib.es2018.regexp.d.ts
++++ b/crates/tsrs_vfs/libs/lib.es2018.regexp.d.ts
+@@ -13,15 +13,15 @@ See the Apache Version 2.0 License for specific language governing permissions
+ and limitations under the License.
+ ***************************************************************************** */
+ 
+-interface RegExpMatchArray {
++interface RegExpMatchArray<TCapture extends string | undefined = string> {
+     groups?: {
+-        [key: string]: string;
++        [key: string]: string | undefined;
+     };
+ }
+ 
+-interface RegExpExecArray {
++interface RegExpExecArray<TCapture extends string | undefined = string> {
+     groups?: {
+-        [key: string]: string;
++        [key: string]: string | undefined;
+     };
+ }
+ 
+diff --git a/crates/tsrs_vfs/libs/lib.es2020.string.d.ts b/crates/tsrs_vfs/libs/lib.es2020.string.d.ts
+index 58d595e..f2ac6b7 100644
+--- a/crates/tsrs_vfs/libs/lib.es2020.string.d.ts
++++ b/crates/tsrs_vfs/libs/lib.es2020.string.d.ts
+@@ -23,7 +23,7 @@ interface String {
+      * containing the results of that search.
+      * @param regexp A regular expression
+      */
+-    matchAll(regexp: RegExp): RegExpStringIterator<RegExpExecArray>;
++    matchAll(regexp: RegExp): RegExpStringIterator<RegExpExecArray<string | undefined>>;
+ 
+     /** Converts all alphabetic characters to lowercase, taking into account the host environment's current locale. */
+     toLocaleLowerCase(locales?: Intl.LocalesArgument): string;
+diff --git a/crates/tsrs_vfs/libs/lib.es2020.symbol.wellknown.d.ts b/crates/tsrs_vfs/libs/lib.es2020.symbol.wellknown.d.ts
+index de75b04..dba6a8f 100644
+--- a/crates/tsrs_vfs/libs/lib.es2020.symbol.wellknown.d.ts
++++ b/crates/tsrs_vfs/libs/lib.es2020.symbol.wellknown.d.ts
+@@ -34,5 +34,5 @@ interface RegExp {
+      * containing the results of that search.
+      * @param string A string to search within.
+      */
+-    [Symbol.matchAll](str: string): RegExpStringIterator<RegExpExecArray>;
++    [Symbol.matchAll](str: string): RegExpStringIterator<RegExpExecArray<string | undefined>>;
+ }
+diff --git a/crates/tsrs_vfs/libs/lib.es2022.regexp.d.ts b/crates/tsrs_vfs/libs/lib.es2022.regexp.d.ts
+index 52e9615..d2288a6 100644
+--- a/crates/tsrs_vfs/libs/lib.es2022.regexp.d.ts
++++ b/crates/tsrs_vfs/libs/lib.es2022.regexp.d.ts
+@@ -13,11 +13,11 @@ See the Apache Version 2.0 License for specific language governing permissions
+ and limitations under the License.
+ ***************************************************************************** */
+ 
+-interface RegExpMatchArray {
++interface RegExpMatchArray<TCapture extends string | undefined = string> {
+     indices?: RegExpIndicesArray;
+ }
+ 
+-interface RegExpExecArray {
++interface RegExpExecArray<TCapture extends string | undefined = string> {
+     indices?: RegExpIndicesArray;
+ }
+ 
+diff --git a/crates/tsrs_vfs/libs/lib.es5.d.ts b/crates/tsrs_vfs/libs/lib.es5.d.ts
+index 87376e3..c6de411 100644
+--- a/crates/tsrs_vfs/libs/lib.es5.d.ts
++++ b/crates/tsrs_vfs/libs/lib.es5.d.ts
+@@ -450,7 +450,7 @@ interface String {
+      * Matches a string with a regular expression, and returns an array containing the results of that search.
+      * @param regexp A variable name or string literal containing the regular expression pattern and flags.
+      */
+-    match(regexp: string | RegExp): RegExpMatchArray | null;
++    match(regexp: string | RegExp): RegExpMatchArray<string | undefined> | null;
+ 
+     /**
+      * Replaces text in a string, using a regular expression or search string.
+@@ -485,7 +485,15 @@ interface String {
+      * @param separator A string that identifies character or characters to use in separating the string. If omitted, a single-element array containing the entire string is returned.
+      * @param limit A value used to limit the number of elements returned in the array.
+      */
+-    split(separator: string | RegExp, limit?: number): string[];
++    split(separator: string, limit?: number): string[];
++
++    /**
++     * Split a string at the matches of a regular expression. A capturing group that takes no part
++     * in a match puts `undefined` in the result.
++     * @param separator A string or a regular expression that identifies where to split.
++     * @param limit A value used to limit the number of elements returned in the array.
++     */
++    split(separator: string | RegExp, limit?: number): (string | undefined)[];
+ 
+     /**
+      * Returns the substring at the specified location within a String object.
+@@ -957,7 +965,7 @@ interface DateConstructor {
+ 
+ declare var Date: DateConstructor;
+ 
+-interface RegExpMatchArray extends Array<string> {
++interface RegExpMatchArray<TCapture extends string | undefined = string> extends Array<TCapture> {
+     /**
+      * The index of the search at which the result was found.
+      */
+@@ -969,10 +977,10 @@ interface RegExpMatchArray extends Array<string> {
+     /**
+      * The first match. This will always be present because `null` will be returned if there are no matches.
+      */
+-    0: string;
++    0: string & TCapture;
+ }
+ 
+-interface RegExpExecArray extends Array<string> {
++interface RegExpExecArray<TCapture extends string | undefined = string> extends Array<TCapture> {
+     /**
+      * The index of the search at which the result was found.
+      */
+@@ -984,7 +992,7 @@ interface RegExpExecArray extends Array<string> {
+     /**
+      * The first match. This will always be present because `null` will be returned if there are no matches.
+      */
+-    0: string;
++    0: string & TCapture;
+ }
+ 
+ interface RegExp {
+@@ -992,7 +1000,7 @@ interface RegExp {
+      * Executes a search on a string using a regular expression pattern, and returns an array containing the results of that search.
+      * @param string The String object or string literal on which to perform the search.
+      */
+-    exec(string: string): RegExpExecArray | null;
++    exec(string: string): RegExpExecArray<string | undefined> | null;
+ 
+     /**
+      * Returns a Boolean value that indicates whether or not a pattern exists in a searched string.

@@ -1,0 +1,148 @@
+--- a/crates/tsrs_checker/src/checker.rs
++++ b/crates/tsrs_checker/src/checker.rs
+@@ -1716,6 +1716,12 @@
+     /// Compiler-supplied proof of a stable initialized private field declaration, shared by the
+     /// checker and the compiler's pattern consumer.
+     pub stable_field_proof: Option<fn(&mut Checker, P<tsrs_ast::Node>) -> bool>,
++    /// Compiler-supplied effective result/declaration carrier proof for an annotated match array
++    /// variable, shared by the checker and the compiler's lowering consumer.
++    pub match_result_declaration_carrier:
++        Option<fn(&mut Checker, P<tsrs_ast::Node>, P<Type>) -> Option<P<Type>>>,
++    /// Whether the carrier proof above is already running for this checker.
++    pub(crate) in_match_result_carrier_proof: bool,
+ }
+ 
+ // checker.go:911
+@@ -2160,6 +2166,8 @@
+         // The option that makes an element read `undefined` makes the value of a `yield` so too.
+         absent_sent_value: compiler_options.no_unchecked_indexed_access == Tristate::True,
+         stable_field_proof: None,
++        match_result_declaration_carrier: None,
++        in_match_result_carrier_proof: false,
+     });
+     c.undefined_symbol = c.new_symbol(SymbolFlags::Property, "undefined");
+     c.arguments_symbol = c.new_symbol(SymbolFlags::Property, "arguments");
+@@ -2772,6 +2780,8 @@
+         absent_number_index: base.absent_number_index,
+         absent_sent_value: base.absent_sent_value,
+         stable_field_proof: base.stable_field_proof,
++        match_result_declaration_carrier: base.match_result_declaration_carrier,
++        in_match_result_carrier_proof: false,
+         });
+         c.name_resolver = c.create_name_resolver();
+         c.name_resolver_for_suggestion = c.create_name_resolver_for_suggestion();
+--- a/crates/tsrs_checker/src/checker_08.rs
++++ b/crates/tsrs_checker/src/checker_08.rs
+@@ -3353,7 +3353,18 @@
+             return Some(self.any_type);
+         }
+         if let Some(declared_type) = declared_type {
+-            return Some(self.add_optionality_ex(declared_type, is_property, is_optional));
++            let declared_type = self.add_optionality_ex(declared_type, is_property, is_optional);
++            if !self.in_match_result_carrier_proof
++                && let Some(proof) = self.match_result_declaration_carrier
++            {
++                self.in_match_result_carrier_proof = true;
++                let effective = proof(self, declaration, declared_type);
++                self.in_match_result_carrier_proof = false;
++                if let Some(effective) = effective {
++                    return Some(effective);
++                }
++            }
++            return Some(declared_type);
+         }
+         if self.no_implicit_any
+             && ast::is_variable_declaration(declaration)
+--- a/crates/tsrs_checker/src/checker_15.rs
++++ b/crates/tsrs_checker/src/checker_15.rs
+@@ -1444,6 +1444,11 @@
+         t
+     }
+ 
++    /// The program this checker reads, for a compiler-supplied declaration proof.
++    pub fn program(&self) -> &'static dyn Program {
++        self.program
++    }
++
+     // checker.go:31375
+     pub(crate) fn find_contextual_node(
+         &self,
+--- a/crates/tsrs_compiler/src/program.rs
++++ b/crates/tsrs_compiler/src/program.rs
+@@ -111,6 +111,9 @@
+     pub size_load_pool: bool,
+     /// Compiler-supplied proof of a stable initialized private field declaration.
+     pub stable_field_proof: Option<fn(&mut tsrs_checker::Checker, P<tsrs_ast::Node>) -> bool>,
++    /// Compiler-supplied effective result/declaration carrier proof for match arrays.
++    pub match_result_declaration_carrier:
++        Option<fn(&mut tsrs_checker::Checker, P<tsrs_ast::Node>, P<tsrs_checker::Type>) -> Option<P<tsrs_checker::Type>>>,
+ }
+ 
+ impl ProgramOptions {
+@@ -138,6 +141,7 @@
+             work_stealing: true,
+             size_load_pool: false,
+             stable_field_proof: None,
++            match_result_declaration_carrier: None,
+         }
+     }
+ 
+@@ -171,6 +175,7 @@
+             work_stealing: true,
+             size_load_pool: config.size_load_pool,
+             stable_field_proof: config.stable_field_proof,
++            match_result_declaration_carrier: config.match_result_declaration_carrier,
+         }
+     }
+ 
+@@ -186,6 +191,7 @@
+             borrow_import_names: self.borrow_import_names && self.regions.is_none(),
+             size_load_pool: self.size_load_pool,
+             stable_field_proof: self.stable_field_proof,
++            match_result_declaration_carrier: self.match_result_declaration_carrier,
+         }
+     }
+ }
+@@ -202,6 +208,8 @@
+     pub(crate) size_load_pool: bool,
+     pub(crate) borrow_import_names: bool,
+     pub(crate) stable_field_proof: Option<fn(&mut tsrs_checker::Checker, P<tsrs_ast::Node>) -> bool>,
++    pub(crate) match_result_declaration_carrier:
++        Option<fn(&mut tsrs_checker::Checker, P<tsrs_ast::Node>, P<tsrs_checker::Type>) -> Option<P<tsrs_checker::Type>>>,
+ }
+ 
+ impl ProgramConfig {
+@@ -331,6 +339,13 @@
+         self.opts.stable_field_proof
+     }
+ 
++    pub fn match_result_declaration_carrier(
++        &self,
++    ) -> Option<fn(&mut tsrs_checker::Checker, P<tsrs_ast::Node>, P<tsrs_checker::Type>) -> Option<P<tsrs_checker::Type>>>
++    {
++        self.opts.match_result_declaration_carrier
++    }
++
+     pub fn uses_canonical_diagnostics(&self) -> bool {
+         self.canonical_diagnostics
+             && !tsrs_core::compat::go_compatible_history()
+--- a/crates/tsrs_compiler/src/checkerpool.rs
++++ b/crates/tsrs_compiler/src/checkerpool.rs
+@@ -13,6 +13,7 @@
+ fn new_checker(program: &'static Program) -> Box<Checker> {
+     let mut checker = tsrs_checker::new_checker(program);
+     checker.stable_field_proof = program.opts.stable_field_proof;
++    checker.match_result_declaration_carrier = program.opts.match_result_declaration_carrier;
+     checker
+ }
+ 
+--- a/crates/tsrs_compiler/src/sharedgraph.rs
++++ b/crates/tsrs_compiler/src/sharedgraph.rs
+@@ -143,6 +143,7 @@
+             let scope = region.enter();
+             let mut c = tsrs_checker::new_checker(program);
+             c.stable_field_proof = program.opts.stable_field_proof;
++            c.match_result_declaration_carrier = program.opts.match_result_declaration_carrier;
+             c.seed_mode = true;
+             tsrs_core::sharedgraph::enter_overlay(&c.overlay);
+             let ctx = tsrs_checker::Context::background();

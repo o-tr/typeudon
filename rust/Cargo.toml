@@ -1,0 +1,215 @@
+[package]
+name = "typeudon-rust-spike"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+rust-version = "1.100"
+
+[dependencies]
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+typeudon-hir = { path = "crates/hir" }
+typeudon-frontend = { path = "crates/frontend" }
+typeudon-backend = { path = "crates/backend" }
+typeudon-analysis = { path = "crates/analysis" }
+typeudon-externs = { path = "crates/externs" }
+typeudon-frontend-registration = { path = "crates/frontend-registration" }
+tsrs_core = { workspace = true }
+oxc_allocator = { workspace = true }
+oxc_parser = { workspace = true }
+oxc_span = { workspace = true }
+mimalloc = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[features]
+type-audit = ["typeudon-backend/type-audit"]
+cost-trace = []
+project-input-trace = ["typeudon-frontend/project-input-trace"]
+census = ["typeudon-hir/census"]
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# Nothing here calls these two. Without them `-p typeudon-rust-spike` and `--workspace` do not share
+# their builds: `source-checks` makes `unicode-ident` an ordinary dependency, which changes the hash
+# of the copy below every derive macro, and other crates' dev-dependencies turn on `test-support`.
+typeudon-fold-vm = { workspace = true, features = ["test-support"] }
+unicode-ident = "1"
+base64 = "0.23.1"
+typeudon-analysis = { path = "crates/analysis", features = ["budget-counter"] }
+typeudon-hir = { path = "crates/hir", features = ["census"] }
+typeudon-hir-passes = { path = "crates/hir-passes" }
+typeudon-backend = { path = "crates/backend", features = ["expansion-counter", "type-audit"] }
+typeudon-frontend = { path = "crates/frontend", features = ["program-counter"] }
+
+[workspace]
+members = [".", "crates/hir", "crates/hir-passes", "crates/semantics", "crates/analysis", "crates/instruction", "crates/externs", "crates/fold-core", "crates/fold-vm", "crates/fold-externs", "crates/fold-dotnet-externs", "crates/backend", "crates/frontend", "crates/frontend-check", "crates/frontend-registration", "crates/frontend-syntax", "crates/frontend-normalize", "crates/frontend-support", "crates/frontend-lower", "crates/frontend-project", "crates/frontend-regexp", "crates/frontend-rewrites", "crates/test-support", "crates/source-checks"]
+
+# `deny`, not `forbid`: a `forbid` cannot be lifted even by the one module that must call into
+# tsrs (`frontend::tsrs_session`), which says so with an `#![allow(unsafe_code)]` a reviewer sees.
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[workspace.dependencies]
+anyhow = "1"
+rayon = "1.12"
+rustc-hash = "2.1"
+typeudon-externs = { path = "crates/externs" }
+typeudon-fold-core = { path = "crates/fold-core" }
+typeudon-fold-vm = { path = "crates/fold-vm" }
+typeudon-fold-dotnet-externs = { path = "crates/fold-dotnet-externs" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+oxc_allocator = "=0.155.0"
+oxc_syntax = { version = "=0.155.0", features = ["to_js_string"] }
+oxc_ast = "=0.155.0"
+oxc_ast_visit = "=0.155.0"
+oxc_parser = "=0.155.0"
+oxc_semantic = "=0.155.0"
+oxc_span = "=0.155.0"
+oxc_str = "=0.155.0"
+oxc_transformer = "=0.155.0"
+oxc_traverse = "=0.155.0"
+oxc_codegen = "=0.155.0"
+oxc_sourcemap = "=9.0.0"
+oxc_ecmascript = "=0.155.0"
+tsrs_ast = { git = "https://github.com/oxc-project/tsrs", rev = "447fba5f277598aadd4dec874fd9c0420e455b00" }
+tsrs_scanner = { git = "https://github.com/oxc-project/tsrs", rev = "447fba5f277598aadd4dec874fd9c0420e455b00" }
+tsrs_binder = { git = "https://github.com/oxc-project/tsrs", rev = "447fba5f277598aadd4dec874fd9c0420e455b00" }
+tsrs_checker = { git = "https://github.com/oxc-project/tsrs", rev = "447fba5f277598aadd4dec874fd9c0420e455b00" }
+tsrs_compiler = { git = "https://github.com/oxc-project/tsrs", rev = "447fba5f277598aadd4dec874fd9c0420e455b00" }
+tsrs_contentmapper = { git = "https://github.com/oxc-project/tsrs", rev = "447fba5f277598aadd4dec874fd9c0420e455b00" }
+tsrs_core = { git = "https://github.com/oxc-project/tsrs", rev = "447fba5f277598aadd4dec874fd9c0420e455b00" }
+tsrs_diagnostics = { git = "https://github.com/oxc-project/tsrs", rev = "447fba5f277598aadd4dec874fd9c0420e455b00" }
+tsrs_parser = { git = "https://github.com/oxc-project/tsrs", rev = "447fba5f277598aadd4dec874fd9c0420e455b00" }
+tsrs_tsoptions = { git = "https://github.com/oxc-project/tsrs", rev = "447fba5f277598aadd4dec874fd9c0420e455b00" }
+tsrs_vfs = { git = "https://github.com/oxc-project/tsrs", rev = "447fba5f277598aadd4dec874fd9c0420e455b00" }
+
+# tsrs is patched in place (rust/patches/tsrs/README.md): the checkout `scripts/apply-tsrs-patches.sh`
+# writes to vendor/tsrs replaces the pinned git source. Every tsrs crate has to come from there,
+# or the checker would see two copies of the core types.
+[patch."https://github.com/oxc-project/tsrs"]
+tsrs_ast = { path = "../.vendor/tsrs/crates/tsrs_ast" }
+tsrs_astnav = { path = "../.vendor/tsrs/crates/tsrs_astnav" }
+tsrs_binder = { path = "../.vendor/tsrs/crates/tsrs_binder" }
+tsrs_checker = { path = "../.vendor/tsrs/crates/tsrs_checker" }
+tsrs_compiler = { path = "../.vendor/tsrs/crates/tsrs_compiler" }
+tsrs_contentmapper = { path = "../.vendor/tsrs/crates/tsrs_contentmapper" }
+tsrs_core = { path = "../.vendor/tsrs/crates/tsrs_core" }
+tsrs_declarations = { path = "../.vendor/tsrs/crates/tsrs_declarations" }
+tsrs_diagnostics = { path = "../.vendor/tsrs/crates/tsrs_diagnostics" }
+tsrs_ipc = { path = "../.vendor/tsrs/crates/tsrs_ipc" }
+tsrs_module = { path = "../.vendor/tsrs/crates/tsrs_module" }
+tsrs_modulespecifiers = { path = "../.vendor/tsrs/crates/tsrs_modulespecifiers" }
+tsrs_parser = { path = "../.vendor/tsrs/crates/tsrs_parser" }
+tsrs_printer = { path = "../.vendor/tsrs/crates/tsrs_printer" }
+tsrs_pseudochecker = { path = "../.vendor/tsrs/crates/tsrs_pseudochecker" }
+tsrs_scanner = { path = "../.vendor/tsrs/crates/tsrs_scanner" }
+tsrs_sourcemap = { path = "../.vendor/tsrs/crates/tsrs_sourcemap" }
+tsrs_spanmap = { path = "../.vendor/tsrs/crates/tsrs_spanmap" }
+tsrs_transformers = { path = "../.vendor/tsrs/crates/tsrs_transformers" }
+tsrs_tsoptions = { path = "../.vendor/tsrs/crates/tsrs_tsoptions" }
+tsrs_vfs = { path = "../.vendor/tsrs/crates/tsrs_vfs" }
+
+# The shipped compiler is the release build, so the arithmetic checks the tests run under must
+# stay on there: a wrapped counter or index would otherwise change optimizations or emitted code
+# silently instead of failing the one source (compile_batch isolates a panic per source). Not
+# `panic = "abort"`: that would turn the same panic into a lost batch.
+[profile.release]
+overflow-checks = true
+
+[profile.dev]
+debug = 0
+# At opt-level 1 rustc runs ThinLTO across the codegen units of each crate, and an incremental
+# rebuild repeats it for every unit that could have imported the changed function. Without it a
+# rebuild of frontend-check after an edit to a widely used function takes half the time and a
+# build from scratch three quarters; the tests cost about 8% more CPU.
+lto = "off"
+
+# tsrs (the type checker) dominates every test's compile(); optimizing dependencies keeps
+# incremental rebuilds of this crate cheap while the checker runs at release speed.
+[profile.dev.package."*"]
+opt-level = 3
+# One unit per dependency gives back part of the inlining that `lto = "off"` loses between units,
+# at no measured cost to a build from scratch.
+codegen-units = 1
+
+# The compiler's own crates are optimized too: with the lowering and code generation at opt-level 0
+# a compile of a program that links a helper source spent about 85% of its time in `emit`, and the
+# suite ran 2.4 times slower than at opt-level 1. Why not 2 for all: beyond `typeudon-analysis`, which
+# builds as fast at 2, it saves another 3% of a compile and costs these crates 12% to 25% more to build.
+[profile.dev.package.typeudon-frontend]
+opt-level = 1
+
+[profile.dev.package.typeudon-frontend-syntax]
+opt-level = 1
+
+[profile.dev.package.typeudon-frontend-check]
+opt-level = 1
+
+[profile.dev.package.typeudon-frontend-registration]
+opt-level = 1
+
+[profile.dev.package.typeudon-frontend-normalize]
+opt-level = 1
+
+[profile.dev.package.typeudon-frontend-support]
+opt-level = 1
+
+[profile.dev.package.typeudon-frontend-lower]
+opt-level = 1
+
+[profile.dev.package.typeudon-frontend-project]
+opt-level = 1
+
+[profile.dev.package.typeudon-frontend-regexp]
+opt-level = 1
+
+[profile.dev.package.typeudon-frontend-rewrites]
+opt-level = 1
+
+[profile.dev.package.typeudon-externs]
+opt-level = 1
+
+[profile.dev.package.typeudon-hir]
+opt-level = 1
+
+[profile.dev.package.typeudon-hir-passes]
+opt-level = 1
+
+[profile.dev.package.typeudon-semantics]
+opt-level = 1
+
+[profile.dev.package.typeudon-analysis]
+opt-level = 2
+
+[profile.dev.package.typeudon-backend]
+opt-level = 1
+
+[profile.dev.package.typeudon-instruction]
+opt-level = 1
+
+# The fold VM runs the guest program at compile time, up to 64M steps before it gives up on a
+# program that does not terminate. At opt-level 0 that took about a minute per compile in a
+# debug build; at opt-level 3 it is a small fraction of that.
+[profile.dev.package.typeudon-fold-core]
+opt-level = 3
+
+[profile.dev.package.typeudon-fold-vm]
+opt-level = 3
+
+[profile.dev.package.typeudon-fold-dotnet-externs]
+opt-level = 3
+
+[profile.dev.package.typeudon-fold-externs]
+opt-level = 3

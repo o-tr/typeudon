@@ -1,0 +1,19 @@
+[package]
+name = "typeudon-source-checks"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+rust-version = "1.100"
+
+# Why a crate of its own: these tests only read the sources, and as tests of the root package they
+# waited for the whole compiler to build. Keep typeudon crates out of the dependencies.
+[dev-dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+syn = { version = "2", features = ["full", "visit"] }
+
+[lints]
+workspace = true

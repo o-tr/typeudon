@@ -1,0 +1,13 @@
+--- a/crates/tsrs_checker/src/relater_1.rs
++++ b/crates/tsrs_checker/src/relater_1.rs
+@@ -460,7 +460,9 @@
+             // Type number is assignable to any computed numeric enum type or any numeric enum literal type, and
+             // a numeric literal type is assignable any computed numeric enum type or any numeric enum literal type
+             // with a matching value. These rules exist such that enums can be used for bit-flag purposes.
+-            if s.intersects(TypeFlags::Number)
++            // Only comparison keeps the first rule: a `number` held as an enum may be no member of it.
++            if relation == self.comparable_relation
++                && s.intersects(TypeFlags::Number)
+                 && (t.intersects(TypeFlags::Enum)
+                     || t.intersects(TypeFlags::NumberLiteral)
+                         && t.intersects(TypeFlags::EnumLiteral))

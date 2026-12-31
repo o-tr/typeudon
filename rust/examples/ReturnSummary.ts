@@ -1,0 +1,122 @@
+import { UdonBehaviour } from "@ootr/typeudon/stubs/UdonDecorators";
+import { TypeUdonBehaviour } from "@ootr/typeudon/stubs/TypeUdonBehaviour";
+@UdonBehaviour()
+class ReturnSummary extends TypeUdonBehaviour {
+  Check(values: Map<string, number>): void {
+    const value0 = values.get("v0");
+    if (value0 === undefined) return;
+    const value1 = values.get("v1");
+    if (value1 === undefined) return;
+    const value2 = values.get("v2");
+    if (value2 === undefined) return;
+    const value3 = values.get("v3");
+    if (value3 === undefined) return;
+    const value4 = values.get("v4");
+    if (value4 === undefined) return;
+    const value5 = values.get("v5");
+    if (value5 === undefined) return;
+    const value6 = values.get("v6");
+    if (value6 === undefined) return;
+    const value7 = values.get("v7");
+    if (value7 === undefined) return;
+    const value8 = values.get("v8");
+    if (value8 === undefined) return;
+    const value9 = values.get("v9");
+    if (value9 === undefined) return;
+    const value10 = values.get("v10");
+    if (value10 === undefined) return;
+    const value11 = values.get("v11");
+    if (value11 === undefined) return;
+    const value12 = values.get("v12");
+    if (value12 === undefined) return;
+    const value13 = values.get("v13");
+    if (value13 === undefined) return;
+    const value14 = values.get("v14");
+    if (value14 === undefined) return;
+    const value15 = values.get("v15");
+    if (value15 === undefined) return;
+    const value16 = values.get("v16");
+    if (value16 === undefined) return;
+    const value17 = values.get("v17");
+    if (value17 === undefined) return;
+    const value18 = values.get("v18");
+    if (value18 === undefined) return;
+    const value19 = values.get("v19");
+    if (value19 === undefined) return;
+    const value20 = values.get("v20");
+    if (value20 === undefined) return;
+    const value21 = values.get("v21");
+    if (value21 === undefined) return;
+    const value22 = values.get("v22");
+    if (value22 === undefined) return;
+    const value23 = values.get("v23");
+    if (value23 === undefined) return;
+    const value24 = values.get("v24");
+    if (value24 === undefined) return;
+    const value25 = values.get("v25");
+    if (value25 === undefined) return;
+    const value26 = values.get("v26");
+    if (value26 === undefined) return;
+    const value27 = values.get("v27");
+    if (value27 === undefined) return;
+    const value28 = values.get("v28");
+    if (value28 === undefined) return;
+    const value29 = values.get("v29");
+    if (value29 === undefined) return;
+    const value30 = values.get("v30");
+    if (value30 === undefined) return;
+    const value31 = values.get("v31");
+    if (value31 === undefined) return;
+    Debug.Log("all-present");
+    Debug.Log(value0 + value31);
+  }
+  Select(flag: boolean): number {
+    if (flag) return -0;
+    return 0;
+  }
+  Text(flag: boolean): string {
+    if (flag) return "left";
+    return "right";
+  }
+  Start(): void {
+    const values = new Map<string, number>();
+    values.set("v0", 1);
+    values.set("v1", 2);
+    values.set("v2", 3);
+    values.set("v3", 4);
+    values.set("v4", 5);
+    values.set("v5", 6);
+    values.set("v6", 7);
+    values.set("v7", 8);
+    values.set("v8", 9);
+    values.set("v9", 10);
+    values.set("v10", 11);
+    values.set("v11", 12);
+    values.set("v12", 13);
+    values.set("v13", 14);
+    values.set("v14", 15);
+    values.set("v15", 16);
+    values.set("v16", 17);
+    values.set("v17", 18);
+    values.set("v18", 19);
+    values.set("v19", 20);
+    values.set("v20", 21);
+    values.set("v21", 22);
+    values.set("v22", 23);
+    values.set("v23", 24);
+    values.set("v24", 25);
+    values.set("v25", 26);
+    values.set("v26", 27);
+    values.set("v27", 28);
+    values.set("v28", 29);
+    values.set("v29", 30);
+    values.set("v30", 31);
+    values.set("v31", 32);
+    this.Check(values);
+    this.Check(new Map<string, number>());
+    Debug.Log(1 / this.Select(true));
+    Debug.Log(1 / this.Select(false));
+    Debug.Log(this.Text(true));
+    Debug.Log(this.Text(false));
+  }
+}

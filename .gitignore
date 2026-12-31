@@ -1,0 +1,19 @@
+node_modules/
+dist/
+output/
+generated/
+.transpiler-cache.json
+*.log
+.env
+
+# Local scratch areas
+.claude/
+z/
+packages/*/third_party/
+packages/*/rust/
+packages/*/docs/
+packages/*/LICENSE
+packages/*/NOTICE
+
+.vendor
+__pycache__/

@@ -1,0 +1,36 @@
+{
+  "name": "@ootr/typeudon-darwin-x64",
+  "version": "0.1.0",
+  "description": "Compiler tools for typeudon (darwin-x64)",
+  "license": "SEE LICENSE IN NOTICE",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/o-tr/typeudon.git"
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "dist/bin",
+    "third_party",
+    "rust/third_party",
+    "rust/crates/fold-core/LICENSE*",
+    "rust/crates/fold-vm/LICENSE",
+    "rust/crates/fold-dotnet-externs/LICENSE",
+    "rust/crates/fold-externs/LICENSE",
+    "LICENSE",
+    "NOTICE",
+    "rust/LICENSE",
+    "rust/LICENSE-EXCEPTION",
+    "SOURCE.txt"
+  ],
+  "exports": {
+    "./manifest.json": "./dist/bin/manifest.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

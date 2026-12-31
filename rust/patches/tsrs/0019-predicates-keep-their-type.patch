@@ -1,0 +1,48 @@
+--- a/crates/tsrs_checker/src/relater_1.rs
++++ b/crates/tsrs_checker/src/relater_1.rs
+@@ -3443,10 +3443,17 @@
+             }
+             return Ternary::FALSE;
+         }
++        // A predicate also says what a false answer excludes, so one that names fewer values does
++        // not stand in for one that names more: the two types have to be assignable both ways.
+         let related = if source.type_() == target.type_() {
+             Ternary::TRUE
+         } else if let (Some(st), Some(tt)) = (source.type_(), target.type_()) {
+-            compare_types(self, st, tt, report_errors)
++            let forward = compare_types(self, st, tt, report_errors);
++            if forward == Ternary::FALSE || compare_types(self, tt, st, false) == Ternary::FALSE {
++                Ternary::FALSE
++            } else {
++                forward
++            }
+         } else {
+             Ternary::FALSE
+         };
+@@ -4021,19 +4028,16 @@
+                 last = Some(pred);
+                 types.push(pred.type_().unwrap());
+             } else {
+-                // In composite union signatures we permit and ignore signatures with a return type `false`.
+-                let mut return_type: Option<P<Type>> = None;
+-                if is_union {
+-                    return_type = Some(self.get_return_type_of_signature(sig));
+-                }
+-                if return_type != Some(self.false_type)
+-                    && return_type != Some(self.regular_false_type)
+-                {
+-                    return None;
+-                }
++                // Not even a member that always answers `false` is passed over: a false answer
++                // would then exclude values that this member was never asked about.
++                return None;
+             }
+         }
+         let last = last?;
++        // A union of predicates over different types says nothing true when it answers false.
++        if is_union && types.iter().any(|ty| *ty != types[0]) {
++            return None;
++        }
+         let composite_type =
+             self.get_union_or_intersection_type(&types, is_union, UnionReduction::Literal);
+         Some(Self::new_type_predicate(

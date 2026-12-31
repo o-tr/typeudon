@@ -1,0 +1,184 @@
+diff --git a/crates/tsrs_checker/src/checker.rs b/crates/tsrs_checker/src/checker.rs
+index 48bf435..7c4a3bf 100644
+--- a/crates/tsrs_checker/src/checker.rs
++++ b/crates/tsrs_checker/src/checker.rs
+@@ -293,8 +293,8 @@ pub struct NonExistentPropertyKey {
+ pub struct FlowLoopKey {
+     pub(crate) flow_node: P<FlowNode>,
+     pub(crate) ref_key: CacheHashKey,
+-    /// `FlowState::reduce_key` (typeudon patch).
+-    pub(crate) reduce_key: u64,
++    /// `FlowState::reduce_id` (typeudon patch).
++    pub(crate) reduce_id: u32,
+ }
+ 
+ #[derive(Clone, Debug)]
+@@ -1556,6 +1556,9 @@ pub struct Checker {
+     pub(crate) flow_loop_cache: FxHashMap<FlowLoopKey, KeptFlowLoop>,
+     pub(crate) flow_loop_stack: Vec<FlowLoopInfo>,
+     pub(crate) flow_loop_pass: FlowLoopPass,
++    /// The number of each sequence of reduce labels met, by that of the sequence without its last label and the last
++    /// label (typeudon patch).
++    pub(crate) reduce_ids: FxHashMap<(u32, P<ast::FlowReduceLabelData>), u32>,
+     pub(crate) shared_flows: Vec<SharedFlow>,
+     pub(crate) antecedent_types: Vec<P<Type>>,
+     pub(crate) flow_analysis_disabled: bool,
+@@ -2094,6 +2097,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
+         flow_loop_cache: FxHashMap::default(),
+         flow_loop_stack: Vec::new(),
+         flow_loop_pass: FlowLoopPass::default(),
++        reduce_ids: FxHashMap::default(),
+         shared_flows: Vec::new(),
+         antecedent_types: Vec::new(),
+         flow_analysis_disabled: false,
+@@ -2684,6 +2688,7 @@ impl Checker {
+             flow_loop_cache: FxHashMap::default(),
+             flow_loop_stack: Vec::new(),
+             flow_loop_pass: FlowLoopPass::default(),
++            reduce_ids: FxHashMap::default(),
+             shared_flows: Vec::new(),
+             antecedent_types: Vec::new(),
+             flow_analysis_disabled: base.flow_analysis_disabled,
+diff --git a/crates/tsrs_checker/src/flow.rs b/crates/tsrs_checker/src/flow.rs
+index 91b12f8..9331774 100644
+--- a/crates/tsrs_checker/src/flow.rs
++++ b/crates/tsrs_checker/src/flow.rs
+@@ -101,7 +101,7 @@ impl Checker {
+         f.memo_faithful.set(false);
+         f.impure_shared.set(0);
+         f.reduce_depth.set(0);
+-        f.reduce_key.set(0);
++        f.reduce_id.set(0);
+         f.next.set(self.free_flow_state);
+         self.free_flow_state = Some(f);
+     }
+@@ -389,7 +389,7 @@ impl Checker {
+                 // antecedent of more than one node.
+                 for i in f.shared_flow_start.get()..self.shared_flows.len() {
+                     if self.shared_flows[i].flow == flow
+-                        && self.shared_flows[i].reduce_key == f.reduce_key.get()
++                        && self.shared_flows[i].reduce_id == f.reduce_id.get()
+                     {
+                         let shared = self.shared_flows[i];
+                         f.depth.set(entry_depth);
+@@ -438,7 +438,7 @@ impl Checker {
+                 self.shared_flows.push(SharedFlow {
+                     flow: shared_flow,
+                     flow_type: t,
+-                    reduce_key: f.reduce_key.get(),
++                    reduce_id: f.reduce_id.get(),
+                     transient: UNTAINTED,
+                     reference: UNTAINTED,
+                     height: 0,
+@@ -471,7 +471,7 @@ impl Checker {
+             self.shared_flows.push(SharedFlow {
+                 flow: shared_flow,
+                 flow_type: t,
+-                reduce_key: f.reduce_key.get(),
++                reduce_id: f.reduce_id.get(),
+                 transient: taint.transient,
+                 reference: taint.reference,
+                 height,
+@@ -551,12 +551,12 @@ impl Checker {
+             f.reduce_serials.borrow_mut().push(serial);
+             f.reduce_labels.borrow_mut().push(flow.node().unwrap().as_flow_reduce_label_data_p());
+             f.reduce_depth.set(f.reduce_depth.get() + 1);
+-            f.reduce_key.set(reduce_key(&f.reduce_labels.borrow()));
++            let id = f.reduce_id.replace(self.id_of_reduce_labels(&f.reduce_labels.borrow()));
+             t = self.get_type_at_flow_node(f, flow.antecedent().unwrap());
+             f.reduce_depth.set(f.reduce_depth.get() - 1);
+             f.reduce_labels.borrow_mut().pop();
+             f.reduce_serials.borrow_mut().pop();
+-            f.reduce_key.set(reduce_key(&f.reduce_labels.borrow()));
++            f.reduce_id.set(id);
+         } else if flags.intersects(FlowFlags::Start) {
+             // Check if we should continue with the control flow of the containing function.
+             let container = flow.node();
+@@ -581,6 +581,17 @@ impl Checker {
+         FlowStep::Done(t)
+     }
+ 
++    /// The number of a sequence of reduce labels, 0 for none (typeudon patch). A type found under one sequence is no
++    /// answer under another. Each sequence met gets a number of its own, by the number of the sequence without its
++    /// last label, so two numbers are equal only for the same labels in the same order. Why not a hash of the
++    /// labels: two sequences with one hash would take each other's types.
++    fn id_of_reduce_labels(&mut self, reduce_labels: &[P<ast::FlowReduceLabelData>]) -> u32 {
++        reduce_labels.iter().fold(0, |id, &data| {
++            let next = self.reduce_ids.len() as u32 + 1;
++            *self.reduce_ids.entry((id, data)).or_insert(next)
++        })
++    }
++
+     /// The antecedents of a finally label are those of the innermost `ReduceLabel` above it that names it, which
+     /// the memo key does not have. So the frames that read them after that node was passed are transient: nothing
+     /// is kept of them. The frames that reached the node itself, and those below the label, read the same in any
+@@ -603,7 +614,7 @@ impl Checker {
+     ) -> FlowType {
+         let data = f.reduce_labels.borrow_mut().remove(index);
+         let serial = f.reduce_serials.borrow_mut().remove(index);
+-        let key = f.reduce_key.replace(reduce_key(&f.reduce_labels.borrow()));
++        let id = f.reduce_id.replace(self.id_of_reduce_labels(&f.reduce_labels.borrow()));
+         f.reduce_depth.set(f.reduce_depth.get() - 1);
+         let antecedents = data.antecedents.unwrap();
+         let t = if antecedents.next.get().is_none() {
+@@ -612,7 +623,7 @@ impl Checker {
+             self.get_type_at_flow_branch_label(f, flow, antecedents)
+         };
+         f.reduce_depth.set(f.reduce_depth.get() + 1);
+-        f.reduce_key.set(key);
++        f.reduce_id.set(id);
+         f.reduce_labels.borrow_mut().insert(index, data);
+         f.reduce_serials.borrow_mut().insert(index, serial);
+         t
+@@ -843,14 +854,6 @@ impl ReachabilityWalk {
+     }
+ }
+ 
+-/// Identifies the reduce labels in force: a type found under one is no answer without it (typeudon patch).
+-fn reduce_key(reduce_labels: &[P<ast::FlowReduceLabelData>]) -> u64 {
+-    reduce_labels.iter().fold(0, |key, data| {
+-        let mixed = (key.rotate_left(23) ^ data.to_bits() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+-        (mixed ^ mixed >> 32) | 1
+-    })
+-}
+-
+ // flow.go:208
+ fn get_branch_label_antecedents(
+     flow: P<FlowNode>,
+@@ -2738,8 +2741,8 @@ impl Checker {
+             // No cache key is generated when binding patterns are in unnarrowable situations
+             return flow_type_of(f.declared());
+         }
+-        let reduce_key = f.reduce_key.get();
+-        let key = FlowLoopKey { flow_node: flow, ref_key: f.ref_key.get(), reduce_key };
++        let reduce_id = f.reduce_id.get();
++        let key = FlowLoopKey { flow_node: flow, ref_key: f.ref_key.get(), reduce_id };
+         if let Some(&serial) = f.reduce_serials.borrow().first() {
+             // The memo's key does not say which reduce labels were in force.
+             self.flow_memo.taint(serial);
+diff --git a/crates/tsrs_checker/src/flow_types.rs b/crates/tsrs_checker/src/flow_types.rs
+index 6256b41..1de0391 100644
+--- a/crates/tsrs_checker/src/flow_types.rs
++++ b/crates/tsrs_checker/src/flow_types.rs
+@@ -14,8 +14,8 @@ pub struct FlowType {
+ pub struct SharedFlow {
+     pub(crate) flow: P<FlowNode>,
+     pub(crate) flow_type: FlowType,
+-    /// `FlowState::reduce_key` of the visit (typeudon patch).
+-    pub(crate) reduce_key: u64,
++    /// `FlowState::reduce_id` of the visit (typeudon patch).
++    pub(crate) reduce_id: u32,
+     /// Flow memo (flowmemo.rs): the taint sources and flags of the frame that computed the value, and the height of
+     /// the sub-walk it stands for.
+     pub(crate) transient: u32,
+@@ -52,8 +52,8 @@ pub struct FlowState {
+     pub(crate) memo_faithful: Cell<bool>,
+     /// `sharedFlows` entries of this walk whose value is transient.
+     pub(crate) impure_shared: Cell<u32>,
+-    /// Which `reduce_labels` are in force, 0 for none (typeudon patch).
+-    pub(crate) reduce_key: Cell<u64>,
++    /// The number of the `reduce_labels` in force (`Checker::id_of_reduce_labels`), 0 for none (typeudon patch).
++    pub(crate) reduce_id: Cell<u32>,
+     /// `reduce_labels.len()`, kept as a number for the memo's per-frame test.
+     pub(crate) reduce_depth: Cell<u32>,
+ }

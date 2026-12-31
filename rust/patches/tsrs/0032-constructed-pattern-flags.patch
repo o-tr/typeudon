@@ -1,0 +1,114 @@
+--- a/crates/tsrs_checker/src/checker_04.rs
++++ b/crates/tsrs_checker/src/checker_04.rs
+@@ -3403,7 +3403,7 @@
+         } else {
+             *node.arguments().first()?
+         };
+-        let (pattern, constructed) = self.written_pattern(pattern)?;
++        let (pattern, constructed, flags) = self.written_pattern(pattern)?;
+         let total = match pattern.kind() {
+             Kind::RegularExpressionLiteral => {
+                 let text = pattern.text();
+@@ -3414,7 +3414,11 @@
+             // `split` splits at a text itself; the other methods, and `RegExp`, read it as a
+             // pattern.
+             Kind::StringLiteral | Kind::NoSubstitutionTemplateLiteral => {
+-                (constructed || method != "split") && captures_always(&pattern.text())
++                let global = flags.is_some_and(|flags| {
++                    tsrs_scanner::regexp_flags_are_global(&flags.text()) == Some(true)
++                });
++                method == "match" && constructed && global
++                    || (constructed || method != "split") && captures_always(&pattern.text())
+             }
+             _ => false,
+         };
+@@ -3463,7 +3467,7 @@
+         if !of_library {
+             return None;
+         }
+-        let (pattern, constructed) = self.written_pattern(*call.arguments().first()?)?;
++        let (pattern, constructed, _) = self.written_pattern(*call.arguments().first()?)?;
+         let absent = match pattern.kind() {
+             Kind::RegularExpressionLiteral => {
+                 let text = pattern.text();
+@@ -3501,7 +3505,7 @@
+     /// The pattern that `expression` writes, or that the unannotated `const` or private
+     /// `readonly` field it names was given: a literal, or the text given to the library `RegExp`
+     /// constructor, for which the flag is set.
+-    fn written_pattern(&mut self, expression: P<Node>) -> Option<(P<Node>, bool)> {
++    fn written_pattern(&mut self, expression: P<Node>) -> Option<(P<Node>, bool, Option<P<Node>>)> {
+         let expression = skip_parentheses(expression);
+         let symbol = if expression.kind() == Kind::Identifier {
+             self.get_resolved_symbol(expression)
+@@ -3541,16 +3545,16 @@
+     }
+ 
+     /// The literal text that the library `RegExp` is given, else `expression` itself.
+-    fn constructed_from(&mut self, expression: P<Node>) -> (P<Node>, bool) {
++    pub fn constructed_from(&mut self, expression: P<Node>) -> (P<Node>, bool, Option<P<Node>>) {
+         // `RegExp` without `new` compiles a text the same way.
+         if !matches!(expression.kind(), Kind::NewExpression | Kind::CallExpression) {
+-            return (expression, false);
++            return (expression, false, None);
+         }
+         let Some(callee) = expression.expression() else {
+-            return (expression, false);
++            return (expression, false, None);
+         };
+         if callee.kind() != Kind::Identifier {
+-            return (expression, false);
++            return (expression, false, None);
+         }
+         let library = self
+             .get_resolved_symbol(callee)
+@@ -3566,9 +3570,15 @@
+                         Kind::StringLiteral | Kind::NoSubstitutionTemplateLiteral
+                     ) =>
+             {
+-                (text, true)
+-            }
+-            _ => (expression, false),
++                (
++                    text,
++                    true,
++                    expression.arguments().get(1).copied().filter(|flags| {
++                        matches!(flags.kind(), Kind::StringLiteral | Kind::NoSubstitutionTemplateLiteral)
++                    }),
++                )
++            }
++            _ => (expression, false, None),
+         }
+     }
+ 
+--- a/crates/tsrs_scanner/src/regexp.rs
++++ b/crates/tsrs_scanner/src/regexp.rs
+@@ -48,6 +48,20 @@
+         0x79 => RegularExpressionFlags::Sticky,
+         _ => return None,
+     })
++}
++
++/// The checked flags of a constructor's actual constant string. Reuse the
++/// scanner's canonical flag identities; the two Unicode modes conflict.
++pub fn regexp_flags_are_global(text: &str) -> Option<bool> {
++    let mut flags = RegularExpressionFlags::None;
++    for c in text.chars() {
++        let flag = char_code_to_reg_exp_flag(c as Rune)?;
++        if flags.intersects(flag) || (flags | flag).contains(RegularExpressionFlags::AnyUnicodeMode) {
++            return None;
++        }
++        flags |= flag;
++    }
++    Some(flags.contains(RegularExpressionFlags::Global))
+ }
+ 
+ fn reg_exp_flag_to_first_available_language_version(
+--- a/crates/tsrs_scanner/src/lib.rs
++++ b/crates/tsrs_scanner/src/lib.rs
+@@ -1,5 +1,6 @@
+ mod number;
+ mod regexp;
++pub use regexp::regexp_flags_are_global;
+ pub mod scanner;
+ mod unicodeproperties;
+ pub mod utilities;

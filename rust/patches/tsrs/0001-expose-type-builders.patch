@@ -1,0 +1,35 @@
+diff --git a/crates/tsrs_checker/src/checker_11.rs b/crates/tsrs_checker/src/checker_11.rs
+index 4c30b6a2..ef91fed6 100644
+--- a/crates/tsrs_checker/src/checker_11.rs
++++ b/crates/tsrs_checker/src/checker_11.rs
+@@ -1205,7 +1205,7 @@ impl Checker {
+     }
+ 
+     // checker.go:22496
+-    pub(crate) fn instantiate_type(&mut self, t: P<Type>, m: Option<P<TypeMapper>>) -> P<Type> {
++    pub fn instantiate_type(&mut self, t: P<Type>, m: Option<P<TypeMapper>>) -> P<Type> {
+         self.instantiate_type_with_alias(t, m, None /*alias*/)
+     }
+ 
+diff --git a/crates/tsrs_checker/src/checker_12.rs b/crates/tsrs_checker/src/checker_12.rs
+index 3844fc15..c7bcb5f2 100644
+--- a/crates/tsrs_checker/src/checker_12.rs
++++ b/crates/tsrs_checker/src/checker_12.rs
+@@ -1971,7 +1971,7 @@ impl Checker {
+     }
+ 
+     // checker.go:25171
+-    pub(crate) fn create_array_type(&mut self, element_type: P<Type>) -> P<Type> {
++    pub fn create_array_type(&mut self, element_type: P<Type>) -> P<Type> {
+         self.create_array_type_ex(element_type, false /*readonly*/)
+     }
+ 
+@@ -2689,7 +2689,7 @@ impl Checker {
+ 
+     // checker.go:25573
+     #[cfg_attr(feature = "site-counts", track_caller)]
+-    pub(crate) fn create_type_reference(
++    pub fn create_type_reference(
+         &mut self,
+         target: P<Type>,
+         type_arguments: &[P<Type>],

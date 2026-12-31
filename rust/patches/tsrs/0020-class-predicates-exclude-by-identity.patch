@@ -1,0 +1,46 @@
+--- a/crates/tsrs_checker/src/flow.rs
++++ b/crates/tsrs_checker/src/flow.rs
+@@ -987,6 +987,9 @@
+             let predicate_argument = Self::get_type_predicate_argument(predicate, call_expression);
+             if let Some(predicate_argument) = predicate_argument {
+                 if self.is_matching_reference(f.ref_node(), predicate_argument) {
++                    if !assume_true {
++                        return self.narrow_by_false_predicate(t, predicate_type);
++                    }
+                     return self.get_narrowed_type(
+                         t,
+                         predicate_type,
+@@ -1923,6 +1926,33 @@
+         self.get_narrowed_type(t, instance_type, assume_true, true /*checkDerived*/)
+     }
+ 
++    // A value that is no instance of a class can still have its shape, so a false answer for a
++    // class excludes only its instances: those of it and of its subclasses that are also its type,
++    // which another instantiation of a generic class is not.
++    fn narrow_by_false_predicate(&mut self, t: P<Type>, candidate: P<Type>) -> P<Type> {
++        let members = if candidate.flags().intersects(TypeFlags::Union) {
++            candidate.as_union_type().types.get().to_vec()
++        } else {
++            vec![candidate]
++        };
++        let (classes, others): (Vec<_>, Vec<_>) = members.into_iter().partition(|&member| {
++            Self::get_target_type(member)
++                .is_some_and(|target| target.object_flags().intersects(ObjectFlags::Class))
++        });
++        if classes.is_empty() {
++            return self.get_narrowed_type(t, candidate, false, false /*checkDerived*/);
++        }
++        let mut t = t;
++        if !others.is_empty() {
++            let others = self.get_union_type(&others);
++            t = self.get_narrowed_type(t, others, false, false /*checkDerived*/);
++        }
++        let classes = self.get_union_type(&classes);
++        self.filter_type(t, move |c, t| {
++            !(c.is_type_derived_from(t, classes) && c.is_type_assignable_to(t, classes))
++        })
++    }
++
+     // flow.go:846
+     fn get_narrowed_type(
+         &mut self,

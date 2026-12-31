@@ -1,0 +1,11 @@
+--- a/crates/tsrs_checker/src/checker_10.rs
++++ b/crates/tsrs_checker/src/checker_10.rs
+@@ -259,7 +259,7 @@
+     }
+ 
+     // checker.go:19750
+-    pub(crate) fn get_canonical_signature(&mut self, signature: P<Signature>) -> P<Signature> {
++    pub fn get_canonical_signature(&mut self, signature: P<Signature>) -> P<Signature> {
+         if signature.type_parameters().is_empty() {
+             return signature;
+         }

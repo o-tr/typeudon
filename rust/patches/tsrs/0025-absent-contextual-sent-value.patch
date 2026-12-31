@@ -1,0 +1,62 @@
+--- a/crates/tsrs_checker/src/checker.rs
++++ b/crates/tsrs_checker/src/checker.rs
+@@ -2147,7 +2147,8 @@
+         type_parameter_instance: Vec::new(),
+         type_node_instance: Vec::new(),
+         absent_number_index: false,
+-        absent_sent_value: false,
++        // The option that makes an element read `undefined` makes the value of a `yield` so too.
++        absent_sent_value: compiler_options.no_unchecked_indexed_access == Tristate::True,
+     });
+     c.undefined_symbol = c.new_symbol(SymbolFlags::Property, "undefined");
+     c.arguments_symbol = c.new_symbol(SymbolFlags::Property, "arguments");
+--- a/crates/tsrs_checker/src/checker_06.rs
++++ b/crates/tsrs_checker/src/checker_06.rs
+@@ -604,6 +604,10 @@
+                 )
+                 .unwrap_or(self.any_type);
+             if self.absent_sent_value {
++                // `any | undefined` is `any`, which a declared variable takes unchecked.
++                if sent.flags().intersects(TypeFlags::Any) {
++                    return self.sent_without_type();
++                }
+                 return self.get_union_type(&[sent, self.undefined_type]);
+             }
+             return sent;
+@@ -617,6 +621,16 @@
+                     self.error(Some(node), &diagnostics::X_YIELD_EXPRESSION_IMPLICITLY_RESULTS_IN_AN_ANY_TYPE_BECAUSE_ITS_CONTAINING_GENERATOR_LACKS_A_RETURN_TYPE_ANNOTATION, &[]);
+                 }
+             }
++            // Without a type to send it is `any`, which a declared variable takes unchecked.
++            if self.absent_sent_value {
++                return self.sent_without_type();
++            }
++        } else if self.absent_sent_value {
++            let sent = t.unwrap();
++            if sent.flags().intersects(TypeFlags::Any) {
++                return self.sent_without_type();
++            }
++            return self.get_union_type(&[sent, self.undefined_type]);
+         }
+         t.unwrap()
+     }
+--- a/crates/tsrs_checker/src/checker_06.rs
++++ b/crates/tsrs_checker/src/checker_06.rs
+@@ -635,6 +635,17 @@
+         t.unwrap()
+     }
+ 
++    /// The value of a `yield` whose generator names no type to send. `next(value)` of such a generator
++    /// that reads it is refused, so the authored check can say `undefined`; a registering checker,
++    /// which reports nothing, keeps a type every use of the variable has a representation under.
++    fn sent_without_type(&mut self) -> P<Type> {
++        if self.compiler_options.no_unchecked_indexed_access == Tristate::True {
++            self.undefined_type
++        } else {
++            self.any_type
++        }
++    }
++
+     // checker.go:11218
+     pub(crate) fn get_yielded_type_of_yield_expression(
+         &mut self,

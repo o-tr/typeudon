@@ -1,0 +1,49 @@
+--- a/crates/tsrs_checker/src/checker.rs	2026-12-22 13:02:16.895710243 +0000
++++ b/crates/tsrs_checker/src/checker.rs	2026-12-22 13:02:16.896821938 +0000
+@@ -1588,6 +1588,9 @@
+     /// Reads through the sole number index signature of an object with no other members answer
+     /// `undefined` too, as under `noUncheckedIndexedAccess` but for these objects only.
+     pub absent_number_index: bool,
++    /// The value of a `yield` may be `undefined` too: `next()` sends nothing, whatever type the
++    /// generator declares.
++    pub absent_sent_value: bool,
+ }
+ 
+ // checker.go:911
+@@ -2001,6 +2004,7 @@
+         type_parameter_instance: Vec::new(),
+         type_node_instance: Vec::new(),
+         absent_number_index: false,
++        absent_sent_value: false,
+     });
+     c.undefined_symbol = c.new_symbol(SymbolFlags::Property, "undefined");
+     c.arguments_symbol = c.new_symbol(SymbolFlags::Property, "arguments");
+@@ -2579,6 +2583,7 @@
+             type_parameter_instance: Vec::new(),
+         type_node_instance: Vec::new(),
+         absent_number_index: base.absent_number_index,
++        absent_sent_value: base.absent_sent_value,
+         });
+         c.name_resolver = c.create_name_resolver();
+         c.name_resolver_for_suggestion = c.create_name_resolver_for_suggestion();
+--- a/crates/tsrs_checker/src/checker_06.rs	2026-12-22 13:02:16.897110138 +0000
++++ b/crates/tsrs_checker/src/checker_06.rs	2026-12-22 13:02:16.897419320 +0000
+@@ -598,13 +598,17 @@
+                 .unwrap_or(self.any_type);
+         }
+         if let Some(rt) = return_type {
+-            return self
++            let sent = self
+                 .get_iteration_type_of_generator_function_return_type(
+                     IterationTypeKind::Next,
+                     rt,
+                     is_async,
+                 )
+                 .unwrap_or(self.any_type);
++            if self.absent_sent_value {
++                return self.get_union_type(&[sent, self.undefined_type]);
++            }
++            return sent;
+         }
+         let mut t = self.get_contextual_iteration_type(IterationTypeKind::Next, fn_);
+         if t.is_none() {

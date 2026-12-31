@@ -1,0 +1,140 @@
+diff --git a/crates/tsrs_checker/src/checker.rs b/crates/tsrs_checker/src/checker.rs
+index d3bdd682..5e6c78c2 100644
+--- a/crates/tsrs_checker/src/checker.rs
++++ b/crates/tsrs_checker/src/checker.rs
+@@ -1514,6 +1514,10 @@ pub struct Checker {
+     pub(crate) flow_type_cache: Option<FxHashMap<P<Node>, P<Type>>>, // Go nil map, saved/restored as a whole
+     /// Types of arithmetic operations that are the left operand of another operation (typeudon patch).
+     pub(crate) arithmetic_operand_types: FxHashMap<P<Node>, (P<Type>, CheckMode)>,
++    /// First enclosing control flow container of a node, and whether a node is in an ambient or type
++    /// node, kept per node so that the walk up a deep expression is made once (typeudon patch).
++    pub(crate) flow_container_cache: FxHashMap<P<Node>, Option<P<Node>>>,
++    pub(crate) ambient_or_type_cache: FxHashMap<P<Node>, bool>,
+     /// The flow memo (flowmemo.rs). Boxed: the checker's hot fields keep their offsets.
+     pub(crate) flow_memo: Box<crate::flowmemo::FlowMemo>,
+     pub(crate) last_flow_node: Option<P<FlowNode>>,
+@@ -2014,6 +2018,8 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
+         flow_invocation_count: 0,
+         flow_type_cache: None,
+         arithmetic_operand_types: FxHashMap::default(),
++        flow_container_cache: FxHashMap::default(),
++        ambient_or_type_cache: FxHashMap::default(),
+         flow_memo: Box::new(crate::flowmemo::FlowMemo::new()),
+         last_flow_node: None,
+         last_flow_node_reachable: false,
+@@ -2586,6 +2592,8 @@ impl Checker {
+             flow_invocation_count: base.flow_invocation_count,
+             flow_type_cache: None,
+             arithmetic_operand_types: FxHashMap::default(),
++            flow_container_cache: FxHashMap::default(),
++            ambient_or_type_cache: FxHashMap::default(),
+             flow_memo: Box::new(crate::flowmemo::FlowMemo::new()),
+             last_flow_node: None,
+             last_flow_node_reachable: false,
+diff --git a/crates/tsrs_checker/src/checker_06.rs b/crates/tsrs_checker/src/checker_06.rs
+index 932853bf..a615e8f3 100644
+--- a/crates/tsrs_checker/src/checker_06.rs
++++ b/crates/tsrs_checker/src/checker_06.rs
+@@ -777,7 +777,7 @@ impl Checker {
+         // or parameter. The flow container is the innermost function starting with which we analyze the control
+         // flow graph to determine the control flow based type.
+         let is_parameter = ast::get_root_declaration(declaration).kind() == Kind::Parameter;
+-        let mut flow_container = Self::get_control_flow_container(node);
++        let mut flow_container = self.get_control_flow_container_cached(node);
+         let declaration_container =
+             Self::get_control_flow_container_with_hint(declaration, flow_container);
+         let is_outer_variable = flow_container != declaration_container;
+@@ -802,7 +802,7 @@ impl Checker {
+                 || Self::is_parameter_or_mutable_local_variable(local_or_export_symbol)
+                     && self.is_past_last_assignment(local_or_export_symbol, Some(node)))
+         {
+-            flow_container = Self::get_control_flow_container(flow_container.unwrap());
++            flow_container = self.get_control_flow_container_cached(flow_container.unwrap());
+         }
+         // We only look for uninitialized variables in strict null checking mode, and only when we can analyze
+         // the entire control flow graph from the variable's declaration (i.e. when the flow container and
+@@ -829,7 +829,7 @@ impl Checker {
+                 && (!self.strict_null_checks
+                     || t.flags().intersects(TypeFlags::AnyOrUnknown | TypeFlags::Void)
+                     || crate::is_in_type_query(node)
+-                    || Self::is_in_ambient_or_type_node(node)
++                    || self.is_in_ambient_or_type_node_cached(node)
+                     || node.parent().unwrap().kind() == Kind::ExportSpecifier)
+             || ast::is_non_null_expression(node.parent().unwrap())
+             || ast::is_variable_declaration(declaration)
+@@ -954,16 +954,65 @@ impl Checker {
+         links.flags.get().intersects(NodeCheckFlags::InitializerIsUndefined)
+     }
+ 
+-    // checker.go:11438
+-    pub(crate) fn is_in_ambient_or_type_node(node: P<Node>) -> bool {
+-        node.flags().intersects(NodeFlags::Ambient)
+-            || ast::find_ancestor(node, |n| {
+-                ast::is_interface_declaration(n)
+-                    || ast::is_type_alias_declaration(n)
+-                    || ast::is_js_type_alias_declaration(n)
+-                    || ast::is_type_literal_node(n)
+-            })
+-            .is_some()
++    // typeudon patch. The same answer as `get_control_flow_container`, kept per node: every identifier
++    // of an expression of depth d (a left-deep chain of n operands is n deep) walked d ancestors,
++    // which made the check of such an expression quadratic. Nodes never change once parsed.
++    pub(crate) fn get_control_flow_container_cached(&mut self, node: P<Node>) -> Option<P<Node>> {
++        let mut path = Vec::new();
++        let mut current = node;
++        let result = loop {
++            if let Some(known) = self.flow_container_cache.get(&current) {
++                break *known;
++            }
++            path.push(current);
++            let Some(parent) = current.parent() else {
++                break None;
++            };
++            if ast::is_function_like(parent)
++                && ast::get_immediately_invoked_function_expression(parent).is_none()
++                || ast::is_module_block(parent)
++                || ast::is_source_file(parent)
++                || ast::is_property_declaration(parent)
++            {
++                break Some(parent);
++            }
++            current = parent;
++        };
++        for visited in path {
++            self.flow_container_cache.insert(visited, result);
++        }
++        result
++    }
++
++    // typeudon patch. The same answer as `is_in_ambient_or_type_node`; the walk is kept per node (see
++    // above). Why the flag is read on `node` alone: the original asks only the node itself for it.
++    pub(crate) fn is_in_ambient_or_type_node_cached(&mut self, node: P<Node>) -> bool {
++        if node.flags().intersects(NodeFlags::Ambient) {
++            return true;
++        }
++        let mut path = Vec::new();
++        let mut current = Some(node);
++        let result = loop {
++            let Some(n) = current else {
++                break false;
++            };
++            if let Some(known) = self.ambient_or_type_cache.get(&n) {
++                break *known;
++            }
++            path.push(n);
++            if ast::is_interface_declaration(n)
++                || ast::is_type_alias_declaration(n)
++                || ast::is_js_type_alias_declaration(n)
++                || ast::is_type_literal_node(n)
++            {
++                break true;
++            }
++            current = n.parent();
++        };
++        for visited in path {
++            self.ambient_or_type_cache.insert(visited, result);
++        }
++        result
+     }
+ 
+     // checker.go:11444

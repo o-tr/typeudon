@@ -1,0 +1,25 @@
+--- a/crates/tsrs_checker/src/relater_1.rs
++++ b/crates/tsrs_checker/src/relater_1.rs
+@@ -3180,11 +3180,19 @@
+             );
+         }
+         let kind = target.declaration().map_or(Kind::Unknown, |d| d.kind());
++        // A method of the program compares its parameters one way, as a function type does: both
++        // ways lets an implementation take less than a call through the wider type passes. The
++        // methods of declaration files stay both ways, or no `Dog[]` would be an `Animal[]`.
++        let method = matches!(kind, Kind::MethodDeclaration | Kind::MethodSignature);
++        let written = |signature: P<Signature>| {
++            signature.declaration().is_some_and(|d| {
++                get_source_file_of_node(d).is_some_and(|file| !file.is_declaration_file.get())
++            })
++        };
+         let strict_variance = !check_mode.intersects(SignatureCheckMode::Callback)
+             && self.strict_function_types
+-            && kind != Kind::MethodDeclaration
+-            && kind != Kind::MethodSignature
+-            && kind != Kind::Constructor;
++            && kind != Kind::Constructor
++            && (!method || written(source) || written(target));
+         let mut result = Ternary::TRUE;
+         let source_this_type = self.get_this_type_of_signature(source);
+         if let Some(source_this_type) = source_this_type.filter(|&t| t != self.void_type) {

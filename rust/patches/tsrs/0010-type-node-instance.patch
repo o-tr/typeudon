@@ -1,0 +1,42 @@
+diff --git a/crates/tsrs_checker/src/checker.rs b/crates/tsrs_checker/src/checker.rs
+index 2a366baf..3e578732 100644
+--- a/crates/tsrs_checker/src/checker.rs
++++ b/crates/tsrs_checker/src/checker.rs
+@@ -1694,6 +1694,7 @@ pub struct Checker {
+     pub(crate) union_ref_arg_indices: FxHashMap<(P<Type>, P<Type>, usize), UnionRefArgIndex>,
+     /// Type parameters that resolve to a concrete type for this checker (an instantiation environment).
+     pub type_parameter_instance: Vec<(P<Symbol>, P<Type>)>,
++    pub type_node_instance: Vec<(P<Node>, P<Type>)>,
+ }
+ 
+ // checker.go:911
+@@ -2127,6 +2128,7 @@ pub fn new_checker(program: &'static dyn Program) -> Box<Checker> {
+         seed_mode: false,
+         is_fork: false,
+         type_parameter_instance: Vec::new(),
++        type_node_instance: Vec::new(),
+     });
+     c.undefined_symbol = c.new_symbol(SymbolFlags::Property, "undefined");
+     c.arguments_symbol = c.new_symbol(SymbolFlags::Property, "arguments");
+@@ -2729,6 +2731,7 @@ impl Checker {
+             seed_mode: false,
+             is_fork: true,
+             type_parameter_instance: Vec::new(),
++        type_node_instance: Vec::new(),
+         });
+         c.name_resolver = c.create_name_resolver();
+         c.name_resolver_for_suggestion = c.create_name_resolver_for_suggestion();
+diff --git a/crates/tsrs_checker/src/checker_11.rs b/crates/tsrs_checker/src/checker_11.rs
+index ef91fed6..060802ab 100644
+--- a/crates/tsrs_checker/src/checker_11.rs
++++ b/crates/tsrs_checker/src/checker_11.rs
+@@ -3495,6 +3495,9 @@ impl Checker {
+ 
+     // checker.go:23236
+     fn get_type_from_type_node_worker(&mut self, node: P<Node>) -> P<Type> {
++        if let Some(&(_, declared)) = self.type_node_instance.iter().find(|(n, _)| *n == node) {
++            return declared;
++        }
+         match node.kind() {
+             Kind::AnyKeyword | Kind::JSDocAllType => self.any_type,
+             Kind::JSDocNonNullableType | Kind::ParenthesizedType => {

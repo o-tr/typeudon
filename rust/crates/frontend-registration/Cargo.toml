@@ -1,0 +1,33 @@
+[package]
+name = "typeudon-frontend-registration"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+rust-version = "1.100"
+
+[dependencies]
+typeudon-frontend-check = { path = "../frontend-check" }
+anyhow = { workspace = true }
+oxc_allocator = { workspace = true }
+oxc_syntax = { workspace = true }
+oxc_ast = { workspace = true }
+oxc_ast_visit = { workspace = true }
+oxc_parser = { workspace = true }
+oxc_semantic = { workspace = true }
+oxc_span = { workspace = true }
+oxc_codegen = { workspace = true }
+tsrs_ast = { workspace = true }
+tsrs_scanner = { workspace = true }
+tsrs_checker = { workspace = true }
+tsrs_compiler = { workspace = true }
+tsrs_core = { workspace = true }
+typeudon-hir = { path = "../hir" }
+typeudon-semantics = { path = "../semantics" }
+typeudon-externs = { workspace = true }
+
+[features]
+program-counter = ["typeudon-frontend-check/program-counter"]
+
+[lints]
+workspace = true

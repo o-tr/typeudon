@@ -1,0 +1,17 @@
+[package]
+name = "typeudon-semantics"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+rust-version = "1.100"
+
+[dependencies]
+typeudon-hir = { path = "../hir" }
+oxc_syntax = { workspace = true }
+oxc_ast = { workspace = true }
+tsrs_ast = { workspace = true }
+tsrs_core = { workspace = true }
+
+[lints]
+workspace = true
