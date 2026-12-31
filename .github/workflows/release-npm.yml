@@ -6,13 +6,14 @@ on:
   workflow_dispatch:
     inputs:
       release_type:
-        description: Release type
+        description: Release type (none releases the version in package.json as it is)
         required: true
         type: choice
         options:
           - patch
           - minor
           - major
+          - none
         default: patch
 
 permissions:
@@ -36,7 +37,7 @@ jobs:
         run: |
           git config user.name "GitHub Actions"
           git config user.email "actions@github.com"
-      - name: Calculate the new version from the latest tag
+      - name: Calculate the version
         id: version
         env:
           RELEASE_TYPE: ${{ inputs.release_type }}
@@ -47,12 +48,14 @@ jobs:
             major) version="$((major + 1)).0.0" ;;
             minor) version="$major.$((minor + 1)).0" ;;
             patch) version="$major.$minor.$((patch + 1))" ;;
+            none) version=$(jq -r .version package.json) ;;
           esac
           echo "$latest_tag -> npm-v$version"
           echo "latest_tag=$latest_tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=npm-v$version" >> "$GITHUB_OUTPUT"
       - name: Commit and push the new version
+        if: inputs.release_type != 'none'
         env:
           VERSION: ${{ steps.version.outputs.version }}
           TAG: ${{ steps.version.outputs.tag }}
@@ -73,7 +76,7 @@ jobs:
           LATEST_TAG: ${{ steps.version.outputs.latest_tag }}
         run: |
           gh release create "$TAG" --verify-tag --title "TypeUdon ${TAG#npm-v}" \
-            --generate-notes --notes-start-tag "$LATEST_TAG"
+            --generate-notes ${LATEST_TAG:+--notes-start-tag "$LATEST_TAG"}
 
   platform-packages:
     needs: create-release
@@ -172,5 +175,10 @@ jobs:
       - name: Publish the platform packages, then the one that depends on them
         run: |
           for tarball in ./ootr-typeudon-{darwin,linux,win32}-*.tgz ./ootr-typeudon-[0-9]*.tgz; do
-            npm publish --access public "$tarball"
+            package=$(tar -xOf "$tarball" package/package.json | jq -r '"\(.name)@\(.version)"')
+            if [ -n "$(npm view "$package" version 2> /dev/null)" ]; then
+              echo "$package is on npm already"
+            else
+              npm publish --access public "$tarball"
+            fi
           done
